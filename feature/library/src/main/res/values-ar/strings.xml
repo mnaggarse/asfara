@@ -49,7 +49,7 @@
     <string name="lib_currently_reading">حالياً في القراءة</string>
     <string name="lib_tap_to_read">انقر للقراءة</string>
     <string name="lib_completion_rate">نسبة الإنجاز</string>
-    <string name="lib_continue_with_page">متابعة القراءة (ص %1$d)</string>
+    <string name="lib_continue_with_page">متابعة القراءة من صفحة %1$d</string>
     <string name="lib_categories_header">تصنيفات الكتب</string>
     <string name="lib_my_library_header">مكتبي والمختارات</string>
     <string name="lib_add_pdf_short">+ إضافة PDF</string>

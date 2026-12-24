@@ -129,16 +129,94 @@ fun PasswordPromptDialog(
 }
 
 @Composable
-fun CropAndDisplaySheet(
+fun CropAndNavigationSheet(
     cropSettings: CropSettings,
-    themeConfig: ReaderThemeConfig,
     scrollMode: PageScrollMode,
     readingDirection: ReadingDirection,
-    brightnessOverride: Float,
     onCropChange: (CropSettings) -> Unit,
-    onThemeChange: (ReaderThemeConfig) -> Unit,
     onScrollModeChange: (PageScrollMode) -> Unit,
     onDirectionChange: (ReadingDirection) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.rdr_crop_sheet_title),
+                style = MaterialTheme.typography.titleLargeEmphasized,
+            )
+
+            // Smart auto-crop only (manual crop removed)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(stringResource(R.string.rdr_auto_crop), style = MaterialTheme.typography.bodyLarge)
+                Switch(
+                    checked = cropSettings.autoCrop,
+                    onCheckedChange = { enabled ->
+                        onCropChange(CropSettings(autoCrop = enabled))
+                    },
+                )
+            }
+
+            HorizontalDivider()
+
+            // Navigation mode + reading direction
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(stringResource(R.string.rdr_scroll_mode), style = MaterialTheme.typography.labelLargeEmphasized)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                ) {
+                    ToggleButton(
+                        checked = scrollMode == PageScrollMode.VERTICAL_CONTINUOUS,
+                        onCheckedChange = { onScrollModeChange(PageScrollMode.VERTICAL_CONTINUOUS) },
+                        shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
+                        modifier = Modifier.weight(1f),
+                    ) { Text(stringResource(R.string.rdr_vertical), maxLines = 1, softWrap = false) }
+                    ToggleButton(
+                        checked = scrollMode == PageScrollMode.HORIZONTAL_PAGING,
+                        onCheckedChange = { onScrollModeChange(PageScrollMode.HORIZONTAL_PAGING) },
+                        shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
+                        modifier = Modifier.weight(1f),
+                    ) { Text(stringResource(R.string.rdr_horizontal), maxLines = 1, softWrap = false) }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                ) {
+                    ToggleButton(
+                        checked = readingDirection == ReadingDirection.RTL,
+                        onCheckedChange = { onDirectionChange(ReadingDirection.RTL) },
+                        shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
+                        modifier = Modifier.weight(1f),
+                    ) { Text(stringResource(R.string.rdr_rtl), maxLines = 1, softWrap = false) }
+                    ToggleButton(
+                        checked = readingDirection == ReadingDirection.LTR,
+                        onCheckedChange = { onDirectionChange(ReadingDirection.LTR) },
+                        shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
+                        modifier = Modifier.weight(1f),
+                    ) { Text(stringResource(R.string.rdr_ltr), maxLines = 1, softWrap = false) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ColorsAndBrightnessSheet(
+    themeConfig: ReaderThemeConfig,
+    brightnessOverride: Float,
+    onThemeChange: (ReaderThemeConfig) -> Unit,
     onBrightnessChange: (Float) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -155,44 +233,14 @@ fun CropAndDisplaySheet(
         ) {
             item {
                 Text(
-                    text = stringResource(R.string.rdr_crop_colors),
+                    text = stringResource(R.string.rdr_colors_sheet_title),
                     style = MaterialTheme.typography.titleLargeEmphasized,
                 )
             }
 
-            // Navigation mode + direction
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.rdr_scroll_mode), style = MaterialTheme.typography.labelLargeEmphasized)
-                    Row(horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
-                        ToggleButton(
-                            checked = scrollMode == PageScrollMode.VERTICAL_CONTINUOUS,
-                            onCheckedChange = { onScrollModeChange(PageScrollMode.VERTICAL_CONTINUOUS) },
-                            shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
-                        ) { Text(stringResource(R.string.rdr_vertical)) }
-                        ToggleButton(
-                            checked = scrollMode == PageScrollMode.HORIZONTAL_PAGING,
-                            onCheckedChange = { onScrollModeChange(PageScrollMode.HORIZONTAL_PAGING) },
-                            shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-                        ) { Text(stringResource(R.string.rdr_horizontal)) }
-                        Spacer(Modifier.width(12.dp))
-                        ToggleButton(
-                            checked = readingDirection == ReadingDirection.RTL,
-                            onCheckedChange = { onDirectionChange(ReadingDirection.RTL) },
-                            shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
-                        ) { Text(stringResource(R.string.rdr_rtl)) }
-                        ToggleButton(
-                            checked = readingDirection == ReadingDirection.LTR,
-                            onCheckedChange = { onDirectionChange(ReadingDirection.LTR) },
-                            shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-                        ) { Text(stringResource(R.string.rdr_ltr)) }
-                    }
-                }
-            }
-
             // Page colors
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(stringResource(R.string.rdr_color_mode), style = MaterialTheme.typography.labelLargeEmphasized)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PageColorMode.entries.forEach { mode ->
@@ -251,58 +299,36 @@ fun CropAndDisplaySheet(
                 }
             }
 
-            // Margin cropping
+            // Brightness override + Auto (system brightness) toggle
             item {
                 HorizontalDivider()
                 Spacer(Modifier.height(10.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(stringResource(R.string.rdr_auto_crop), style = MaterialTheme.typography.bodyMedium)
-                        Switch(
-                            checked = cropSettings.autoCrop,
-                            onCheckedChange = { onCropChange(cropSettings.copy(autoCrop = it)) },
-                        )
-                    }
-
-                    MarginSlider(stringResource(R.string.rdr_crop_left), cropSettings.left) {
-                        onCropChange(cropSettings.copy(autoCrop = false, left = it))
-                    }
-                    MarginSlider(stringResource(R.string.rdr_crop_top), cropSettings.top) {
-                        onCropChange(cropSettings.copy(autoCrop = false, top = it))
-                    }
-                    MarginSlider(stringResource(R.string.rdr_crop_right), cropSettings.right) {
-                        onCropChange(cropSettings.copy(autoCrop = false, right = it))
-                    }
-                    MarginSlider(stringResource(R.string.rdr_crop_bottom), cropSettings.bottom) {
-                        onCropChange(cropSettings.copy(autoCrop = false, bottom = it))
-                    }
-
-                    FilledTonalButton(
-                        onClick = { onCropChange(CropSettings()) },
-                        shapes = ButtonDefaults.shapes(),
-                    ) {
-                        Text(stringResource(R.string.rdr_reset_crop))
-                    }
-                }
-            }
-
-            // Brightness override
-            item {
-                HorizontalDivider()
-                Spacer(Modifier.height(10.dp))
+                val isAutoBrightness = brightnessOverride < 0f
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Icon(KotobyIcons.Brightness, contentDescription = null)
-                    Text(stringResource(R.string.rdr_brightness), style = MaterialTheme.typography.labelLargeEmphasized)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(KotobyIcons.Brightness, contentDescription = null)
+                        Text(stringResource(R.string.rdr_brightness), style = MaterialTheme.typography.labelLargeEmphasized)
+                    }
+                    ToggleButton(
+                        checked = isAutoBrightness,
+                        onCheckedChange = { checked ->
+                            if (checked) onBrightnessChange(-1f)
+                            else onBrightnessChange(0.5f)
+                        },
+                    ) {
+                        Text(stringResource(R.string.rdr_brightness_auto))
+                    }
                 }
-                val initial = if (brightnessOverride < 0f) 0.5f else brightnessOverride
-                val state = remember { SliderState(value = initial, trackRange = 0.05f..1f) }
+                Spacer(Modifier.height(8.dp))
+                val initial = if (isAutoBrightness) 0.5f else brightnessOverride
+                val state = remember(isAutoBrightness) { SliderState(value = initial, trackRange = 0.05f..1f) }
                 Slider(
                     state = state,
                     onValueChange = { v ->
@@ -313,23 +339,6 @@ fun CropAndDisplaySheet(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun MarginSlider(label: String, value: Float, onValueCommit: (Float) -> Unit) {
-    Column {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, style = MaterialTheme.typography.labelMedium)
-            Text("${(value * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
-        }
-        val state = remember(value) { SliderState(value = value, trackRange = 0f..0.38f) }
-        Slider(
-            state = state,
-            onValueChange = { state.value = it },
-            onValueChangeFinished = { onValueCommit(state.value) },
-            modifier = Modifier.fillMaxWidth(),
-        )
     }
 }
 

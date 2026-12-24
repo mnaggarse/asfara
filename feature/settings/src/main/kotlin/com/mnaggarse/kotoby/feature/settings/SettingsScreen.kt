@@ -23,6 +23,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -35,10 +37,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -85,6 +89,17 @@ fun SettingsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var showLicenses by rememberSaveable { mutableStateOf(false) }
+    var languageMenuExpanded by remember { mutableStateOf(false) }
+
+    val segmentedColors = ListItemDefaults.segmentedColors(
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+    )
+    val toggleColors = ToggleButtonDefaults.colors(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        checkedContainerColor = MaterialTheme.colorScheme.primary,
+        checkedContentColor = MaterialTheme.colorScheme.onPrimary,
+    )
 
     LaunchedEffect(Unit) { viewModel.refreshCacheSize() }
 
@@ -125,6 +140,7 @@ fun SettingsScreen(
 
                     SegmentedListItem(
                         shapes = ListItemDefaults.segmentedShapes(index = idx++, count = appearanceCount),
+                        colors = segmentedColors,
                         supportingContent = {
                             Spacer(Modifier.height(8.dp))
                             Row(
@@ -141,6 +157,7 @@ fun SettingsScreen(
                                     ToggleButton(
                                         checked = settings.themeMode == mode,
                                         onCheckedChange = { viewModel.setThemeMode(mode) },
+                                        colors = toggleColors,
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                                         shapes = when (i) {
                                             0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
@@ -170,6 +187,7 @@ fun SettingsScreen(
                             checked = settings.dynamicColor,
                             onCheckedChange = viewModel::setDynamicColor,
                             shapes = ListItemDefaults.segmentedShapes(index = idx++, count = appearanceCount),
+                            colors = segmentedColors,
                             supportingContent = { Text(stringResource(R.string.set_dynamic_color_desc)) },
                             trailingContent = { Switch(checked = settings.dynamicColor, onCheckedChange = null) },
                         ) {
@@ -179,6 +197,7 @@ fun SettingsScreen(
 
                     SegmentedListItem(
                         shapes = ListItemDefaults.segmentedShapes(index = idx, count = appearanceCount),
+                        colors = segmentedColors,
                         supportingContent = {
                             Spacer(Modifier.height(8.dp))
                             Row(
@@ -211,27 +230,70 @@ fun SettingsScreen(
                 }
             }
 
-            // Language section
+            // Language section (single select dropdown inside a segmented card)
             item {
                 SectionHeader(stringResource(R.string.set_section_language))
-                Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                    AppLanguage.entries.forEachIndexed { index, lang ->
-                        val label = when (lang) {
-                            AppLanguage.SYSTEM -> R.string.set_lang_system
-                            AppLanguage.ARABIC -> R.string.set_lang_ar
-                            AppLanguage.ENGLISH -> R.string.set_lang_en
+                val currentLangLabel = stringResource(
+                    when (settings.language) {
+                        AppLanguage.SYSTEM -> R.string.set_lang_system
+                        AppLanguage.ARABIC -> R.string.set_lang_ar
+                        AppLanguage.ENGLISH -> R.string.set_lang_en
+                    },
+                )
+                SegmentedListItem(
+                    onClick = { languageMenuExpanded = true },
+                    shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
+                    colors = segmentedColors,
+                    trailingContent = {
+                        Box {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                shape = MaterialTheme.shapes.medium,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = currentLangLabel,
+                                        style = MaterialTheme.typography.labelLargeEmphasized,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Icon(
+                                        imageVector = KotobyIcons.ChevronDown,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = languageMenuExpanded,
+                                onDismissRequest = { languageMenuExpanded = false },
+                            ) {
+                                AppLanguage.entries.forEach { lang ->
+                                    val label = when (lang) {
+                                        AppLanguage.SYSTEM -> R.string.set_lang_system
+                                        AppLanguage.ARABIC -> R.string.set_lang_ar
+                                        AppLanguage.ENGLISH -> R.string.set_lang_en
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(label)) },
+                                        trailingIcon = if (settings.language == lang) {
+                                            { Icon(KotobyIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                                        } else null,
+                                        onClick = {
+                                            viewModel.setLanguage(lang)
+                                            languageMenuExpanded = false
+                                        },
+                                    )
+                                }
+                            }
                         }
-                        SegmentedListItem(
-                            selected = settings.language == lang,
-                            onClick = { viewModel.setLanguage(lang) },
-                            shapes = ListItemDefaults.segmentedShapes(index = index, count = AppLanguage.entries.size),
-                            trailingContent = if (settings.language == lang) {
-                                { Icon(KotobyIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
-                            } else null,
-                        ) {
-                            Text(stringResource(label))
-                        }
-                    }
+                    },
+                ) {
+                    Text(stringResource(R.string.set_section_language))
                 }
             }
 
@@ -241,6 +303,7 @@ fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
                     SegmentedListItem(
                         shapes = ListItemDefaults.segmentedShapes(index = 0, count = 2),
+                        colors = segmentedColors,
                         supportingContent = {
                             Spacer(Modifier.height(8.dp))
                             Row(
@@ -250,6 +313,7 @@ fun SettingsScreen(
                                 ToggleButton(
                                     checked = settings.defaultScrollMode == PageScrollMode.VERTICAL_CONTINUOUS,
                                     onCheckedChange = { viewModel.setDefaultScrollMode(PageScrollMode.VERTICAL_CONTINUOUS) },
+                                    colors = toggleColors,
                                     shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
                                     modifier = Modifier
                                         .weight(1f)
@@ -264,6 +328,7 @@ fun SettingsScreen(
                                 ToggleButton(
                                     checked = settings.defaultScrollMode == PageScrollMode.HORIZONTAL_PAGING,
                                     onCheckedChange = { viewModel.setDefaultScrollMode(PageScrollMode.HORIZONTAL_PAGING) },
+                                    colors = toggleColors,
                                     shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
                                     modifier = Modifier
                                         .weight(1f)
@@ -281,6 +346,7 @@ fun SettingsScreen(
 
                     SegmentedListItem(
                         shapes = ListItemDefaults.segmentedShapes(index = 1, count = 2),
+                        colors = segmentedColors,
                         supportingContent = {
                             Spacer(Modifier.height(8.dp))
                             Row(
@@ -290,6 +356,7 @@ fun SettingsScreen(
                                 ToggleButton(
                                     checked = settings.defaultDirection == ReadingDirection.RTL,
                                     onCheckedChange = { viewModel.setDefaultDirection(ReadingDirection.RTL) },
+                                    colors = toggleColors,
                                     shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
                                     modifier = Modifier
                                         .weight(1f)
@@ -304,6 +371,7 @@ fun SettingsScreen(
                                 ToggleButton(
                                     checked = settings.defaultDirection == ReadingDirection.LTR,
                                     onCheckedChange = { viewModel.setDefaultDirection(ReadingDirection.LTR) },
+                                    colors = toggleColors,
                                     shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
                                     modifier = Modifier
                                         .weight(1f)
@@ -328,6 +396,7 @@ fun SettingsScreen(
                     val pageModes = PageColorMode.entries.filter { it != PageColorMode.CUSTOM }
                     SegmentedListItem(
                         shapes = ListItemDefaults.segmentedShapes(index = 0, count = 3),
+                        colors = segmentedColors,
                         supportingContent = {
                             Spacer(Modifier.height(8.dp))
                             Row(
@@ -345,6 +414,7 @@ fun SettingsScreen(
                                     ToggleButton(
                                         checked = settings.defaultColorMode == mode,
                                         onCheckedChange = { viewModel.setDefaultColorMode(mode) },
+                                        colors = toggleColors,
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                                         shapes = when (i) {
                                             0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
@@ -371,6 +441,7 @@ fun SettingsScreen(
                         checked = settings.defaultAutoCrop,
                         onCheckedChange = viewModel::setDefaultAutoCrop,
                         shapes = ListItemDefaults.segmentedShapes(index = 1, count = 3),
+                        colors = segmentedColors,
                         supportingContent = { Text(stringResource(R.string.set_auto_crop_desc)) },
                         trailingContent = { Switch(checked = settings.defaultAutoCrop, onCheckedChange = null) },
                     ) { Text(stringResource(R.string.set_auto_crop)) }
@@ -379,6 +450,7 @@ fun SettingsScreen(
                         checked = settings.defaultInvertImages,
                         onCheckedChange = viewModel::setDefaultInvertImages,
                         shapes = ListItemDefaults.segmentedShapes(index = 2, count = 3),
+                        colors = segmentedColors,
                         trailingContent = { Switch(checked = settings.defaultInvertImages, onCheckedChange = null) },
                     ) { Text(stringResource(R.string.set_invert_images)) }
                 }
@@ -392,6 +464,7 @@ fun SettingsScreen(
                         checked = settings.keepScreenOn,
                         onCheckedChange = viewModel::setKeepScreenOn,
                         shapes = ListItemDefaults.segmentedShapes(index = 0, count = 2),
+                        colors = segmentedColors,
                         trailingContent = { Switch(checked = settings.keepScreenOn, onCheckedChange = null) },
                     ) { Text(stringResource(R.string.set_keep_screen_on)) }
 
@@ -399,6 +472,7 @@ fun SettingsScreen(
                         checked = settings.volumeKeysPaging,
                         onCheckedChange = viewModel::setVolumeKeysPaging,
                         shapes = ListItemDefaults.segmentedShapes(index = 1, count = 2),
+                        colors = segmentedColors,
                         trailingContent = { Switch(checked = settings.volumeKeysPaging, onCheckedChange = null) },
                     ) { Text(stringResource(R.string.set_volume_keys)) }
                 }
@@ -410,6 +484,7 @@ fun SettingsScreen(
                 val formatted = Formatter.formatShortFileSize(context, state.cacheSizeBytes)
                 SegmentedListItem(
                     shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
+                    colors = segmentedColors,
                     supportingContent = { Text(stringResource(R.string.set_cache_size, formatted)) },
                     trailingContent = {
                         FilledTonalButton(
@@ -438,12 +513,14 @@ fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
                     SegmentedListItem(
                         shapes = ListItemDefaults.segmentedShapes(index = 0, count = 2),
+                        colors = segmentedColors,
                     ) {
                         Text(stringResource(R.string.set_version))
                     }
                     SegmentedListItem(
                         onClick = { showLicenses = true },
                         shapes = ListItemDefaults.segmentedShapes(index = 1, count = 2),
+                        colors = segmentedColors,
                         supportingContent = { Text(stringResource(R.string.set_licenses_desc)) },
                         trailingContent = { Icon(KotobyIcons.ChevronRight, contentDescription = null) },
                     ) {

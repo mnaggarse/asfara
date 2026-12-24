@@ -14,10 +14,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,8 +52,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomAppBarDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconToggleButton
 import androidx.compose.material3.FlexibleBottomAppBar
@@ -83,7 +86,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -136,9 +138,11 @@ fun ReaderScreen(
     val focusRequester = remember { FocusRequester() }
 
     var showCropSheet by rememberSaveable { mutableStateOf(false) }
+    var showColorsSheet by rememberSaveable { mutableStateOf(false) }
     var showNavSheet by rememberSaveable { mutableStateOf(false) }
     var showSearchSheet by rememberSaveable { mutableStateOf(false) }
     var annotateBarExpanded by rememberSaveable { mutableStateOf(false) }
+    var colorMenuExpanded by remember { mutableStateOf(false) }
 
     var pendingNotePlacement by remember { mutableStateOf<Pair<Int, NormalizedPoint>?>(null) }
     var pendingFreeTextPlacement by remember { mutableStateOf<Pair<Int, NormalizedPoint>?>(null) }
@@ -174,9 +178,13 @@ fun ReaderScreen(
     }
 
     LaunchedEffect(activity, state.brightnessOverride) {
-        if (activity != null && state.brightnessOverride >= 0f) {
+        if (activity != null) {
             activity.window.attributes = activity.window.attributes.apply {
-                screenBrightness = state.brightnessOverride.coerceIn(0.05f, 1f)
+                screenBrightness = if (state.brightnessOverride >= 0f) {
+                    state.brightnessOverride.coerceIn(0.05f, 1f)
+                } else {
+                    WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                }
             }
         }
     }
@@ -441,8 +449,7 @@ fun ReaderScreen(
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
             Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.96f),
-                tonalElevation = 4.dp,
+                color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.statusBarsPadding()) {
@@ -534,8 +541,21 @@ fun ReaderScreen(
             }
         }
 
-        // Left-edge vertical page scrubber handle (always on the physical left side of the screen)
-        if (state.pageCount > 1 && !state.isLoading && !state.needsPassword && !state.reflowEnabled && state.error == ReaderError.None) {
+        // Left-edge vertical page scrubber handle (always on the physical left side, hides with bars)
+        val scrubberVisible = (state.barsVisible || isHandleDragging) &&
+            state.pageCount > 1 && !state.isLoading && !state.needsPassword && !state.reflowEnabled && state.error == ReaderError.None
+        AnimatedVisibility(
+            visible = scrubberVisible,
+            enter = slideInHorizontally(MaterialTheme.motionScheme.defaultSpatialSpec()) { -it } +
+                fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()),
+            exit = slideOutHorizontally(MaterialTheme.motionScheme.defaultSpatialSpec()) { -it } +
+                fadeOut(MaterialTheme.motionScheme.defaultEffectsSpec()),
+            modifier = Modifier
+                .align(AbsoluteAlignment.CenterLeft)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(top = 72.dp, bottom = 92.dp),
+        ) {
             VerticalPageScrubberHandle(
                 currentPage = if (isHandleDragging) handlePreviewPage else state.currentPage,
                 pageCount = state.pageCount,
@@ -554,11 +574,6 @@ fun ReaderScreen(
                     scrubScrollCallback?.invoke(finalPage)
                     viewModel.onPageChanged(finalPage)
                 },
-                modifier = Modifier
-                    .align(AbsoluteAlignment.CenterLeft)
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(top = 72.dp, bottom = 92.dp),
             )
         }
 
@@ -574,7 +589,7 @@ fun ReaderScreen(
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Annotation tool & color strip docked right above the main bottom bar
+                // Annotation tool strip docked right above the main bottom bar (single sleek row + color picker button)
                 AnimatedVisibility(visible = annotateBarExpanded || state.activeTool != AnnotTool.NONE) {
                     Surface(
                         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
@@ -582,65 +597,73 @@ fun ReaderScreen(
                         tonalElevation = 2.dp,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                         ) {
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                ToolToggle(state.activeTool == AnnotTool.SELECT_TEXT, KotobyIcons.SelectText, R.string.rdr_tool_select) {
-                                    viewModel.setActiveTool(if (state.activeTool == AnnotTool.SELECT_TEXT) AnnotTool.NONE else AnnotTool.SELECT_TEXT)
-                                }
-                                ToolToggle(state.activeTool == AnnotTool.HIGHLIGHT, KotobyIcons.Highlight, R.string.rdr_tool_highlight) {
-                                    viewModel.setActiveTool(if (state.activeTool == AnnotTool.HIGHLIGHT) AnnotTool.NONE else AnnotTool.HIGHLIGHT)
-                                }
-                                ToolToggle(state.activeTool == AnnotTool.UNDERLINE, KotobyIcons.Underline, R.string.rdr_tool_underline) {
-                                    viewModel.setActiveTool(if (state.activeTool == AnnotTool.UNDERLINE) AnnotTool.NONE else AnnotTool.UNDERLINE)
-                                }
-                                ToolToggle(state.activeTool == AnnotTool.STRIKEOUT, KotobyIcons.StrikeOut, R.string.rdr_tool_strikeout) {
-                                    viewModel.setActiveTool(if (state.activeTool == AnnotTool.STRIKEOUT) AnnotTool.NONE else AnnotTool.STRIKEOUT)
-                                }
-                                ToolToggle(state.activeTool == AnnotTool.INK, KotobyIcons.DrawInk, R.string.rdr_tool_ink) {
-                                    viewModel.setActiveTool(if (state.activeTool == AnnotTool.INK) AnnotTool.NONE else AnnotTool.INK)
-                                }
-                                ToolToggle(state.activeTool == AnnotTool.STICKY_NOTE, KotobyIcons.StickyNote, R.string.rdr_tool_note) {
-                                    viewModel.setActiveTool(if (state.activeTool == AnnotTool.STICKY_NOTE) AnnotTool.NONE else AnnotTool.STICKY_NOTE)
-                                }
-                                ToolToggle(state.activeTool == AnnotTool.FREE_TEXT, KotobyIcons.FreeText, R.string.rdr_tool_freetext) {
-                                    viewModel.setActiveTool(if (state.activeTool == AnnotTool.FREE_TEXT) AnnotTool.NONE else AnnotTool.FREE_TEXT)
-                                }
-                                ToolToggle(state.activeTool == AnnotTool.ERASER, KotobyIcons.Eraser, R.string.rdr_tool_eraser) {
-                                    viewModel.setActiveTool(if (state.activeTool == AnnotTool.ERASER) AnnotTool.NONE else AnnotTool.ERASER)
-                                }
+                            ToolToggle(state.activeTool == AnnotTool.SELECT_TEXT, KotobyIcons.SelectText, R.string.rdr_tool_select) {
+                                viewModel.setActiveTool(if (state.activeTool == AnnotTool.SELECT_TEXT) AnnotTool.NONE else AnnotTool.SELECT_TEXT)
                             }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                ColorSwatchRow(
-                                    colorsRgb = AnnotationColorSwatches.map { (it and 0xFFFFFFL).toInt() },
-                                    selectedRgb = state.selectedColorRgb,
-                                    onSelect = viewModel::setSelectedColor,
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                IconButton(
-                                    onClick = viewModel::undo,
-                                    enabled = state.canUndo,
-                                    shapes = IconButtonDefaults.shapes(),
-                                    modifier = Modifier.size(34.dp),
-                                ) { Icon(KotobyIcons.Undo, contentDescription = stringResource(R.string.rdr_undo), modifier = Modifier.size(18.dp)) }
-                                IconButton(
-                                    onClick = viewModel::redo,
-                                    enabled = state.canRedo,
-                                    shapes = IconButtonDefaults.shapes(),
-                                    modifier = Modifier.size(34.dp),
-                                ) { Icon(KotobyIcons.Redo, contentDescription = stringResource(R.string.rdr_redo), modifier = Modifier.size(18.dp)) }
+                            ToolToggle(state.activeTool == AnnotTool.HIGHLIGHT, KotobyIcons.Highlight, R.string.rdr_tool_highlight) {
+                                viewModel.setActiveTool(if (state.activeTool == AnnotTool.HIGHLIGHT) AnnotTool.NONE else AnnotTool.HIGHLIGHT)
+                            }
+                            ToolToggle(state.activeTool == AnnotTool.UNDERLINE, KotobyIcons.Underline, R.string.rdr_tool_underline) {
+                                viewModel.setActiveTool(if (state.activeTool == AnnotTool.UNDERLINE) AnnotTool.NONE else AnnotTool.UNDERLINE)
+                            }
+                            ToolToggle(state.activeTool == AnnotTool.STRIKEOUT, KotobyIcons.StrikeOut, R.string.rdr_tool_strikeout) {
+                                viewModel.setActiveTool(if (state.activeTool == AnnotTool.STRIKEOUT) AnnotTool.NONE else AnnotTool.STRIKEOUT)
+                            }
+                            ToolToggle(state.activeTool == AnnotTool.INK, KotobyIcons.DrawInk, R.string.rdr_tool_ink) {
+                                viewModel.setActiveTool(if (state.activeTool == AnnotTool.INK) AnnotTool.NONE else AnnotTool.INK)
+                            }
+                            ToolToggle(state.activeTool == AnnotTool.STICKY_NOTE, KotobyIcons.StickyNote, R.string.rdr_tool_note) {
+                                viewModel.setActiveTool(if (state.activeTool == AnnotTool.STICKY_NOTE) AnnotTool.NONE else AnnotTool.STICKY_NOTE)
+                            }
+                            ToolToggle(state.activeTool == AnnotTool.FREE_TEXT, KotobyIcons.FreeText, R.string.rdr_tool_freetext) {
+                                viewModel.setActiveTool(if (state.activeTool == AnnotTool.FREE_TEXT) AnnotTool.NONE else AnnotTool.FREE_TEXT)
+                            }
+                            ToolToggle(state.activeTool == AnnotTool.ERASER, KotobyIcons.Eraser, R.string.rdr_tool_eraser) {
+                                viewModel.setActiveTool(if (state.activeTool == AnnotTool.ERASER) AnnotTool.NONE else AnnotTool.ERASER)
+                            }
+                            // Color picker button next to annotation tools
+                            Box {
+                                val colorLabel = stringResource(R.string.rdr_annot_color)
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                                        .semantics { contentDescription = colorLabel }
+                                        .clickable { colorMenuExpanded = true },
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(state.selectedColorRgb or 0xFF000000.toInt()))
+                                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), CircleShape),
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = colorMenuExpanded,
+                                    onDismissRequest = { colorMenuExpanded = false },
+                                ) {
+                                    ColorSwatchRow(
+                                        colorsRgb = AnnotationColorSwatches.map { (it and 0xFFFFFFL).toInt() },
+                                        selectedRgb = state.selectedColorRgb,
+                                        onSelect = { rgb ->
+                                            viewModel.setSelectedColor(rgb)
+                                            colorMenuExpanded = false
+                                        },
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -651,38 +674,29 @@ fun ReaderScreen(
                 FlexibleBottomAppBar(
                     containerColor = MaterialTheme.colorScheme.surfaceContainer,
                     contentColor = MaterialTheme.colorScheme.onSurface,
+                    contentPadding = PaddingValues(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     windowInsets = BottomAppBarDefaults.windowInsets,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    val displayedPage = if (isHandleDragging) handlePreviewPage else state.currentPage
-                    Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.clickable { showNavSheet = true },
-                    ) {
-                        Text(
-                            text = stringResource(R.string.rdr_page_indicator, displayedPage + 1, state.pageCount),
-                            style = MaterialTheme.typography.labelLargeEmphasized,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
-                    }
                     IconButton(
                         onClick = { showCropSheet = true },
                         shapes = IconButtonDefaults.shapes(),
+                        modifier = Modifier.size(40.dp),
                     ) {
-                        Icon(KotobyIcons.Crop, contentDescription = stringResource(R.string.rdr_crop_colors))
+                        Icon(KotobyIcons.Crop, contentDescription = stringResource(R.string.rdr_crop_sheet_title))
                     }
                     IconButton(
-                        onClick = { showCropSheet = true },
+                        onClick = { showColorsSheet = true },
                         shapes = IconButtonDefaults.shapes(),
+                        modifier = Modifier.size(40.dp),
                     ) {
-                        Icon(KotobyIcons.Palette, contentDescription = stringResource(R.string.rdr_color_mode))
+                        Icon(KotobyIcons.Palette, contentDescription = stringResource(R.string.rdr_colors_sheet_title))
                     }
                     IconButton(
                         onClick = viewModel::toggleReflow,
                         shapes = IconButtonDefaults.shapes(),
+                        modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
                             imageVector = KotobyIcons.Reflow,
@@ -691,10 +705,20 @@ fun ReaderScreen(
                         )
                     }
                     IconButton(
-                        onClick = viewModel::flushSave,
+                        onClick = viewModel::undo,
+                        enabled = state.canUndo,
                         shapes = IconButtonDefaults.shapes(),
+                        modifier = Modifier.size(40.dp),
                     ) {
-                        Icon(KotobyIcons.Save, contentDescription = stringResource(R.string.rdr_save))
+                        Icon(KotobyIcons.Undo, contentDescription = stringResource(R.string.rdr_undo))
+                    }
+                    IconButton(
+                        onClick = viewModel::redo,
+                        enabled = state.canRedo,
+                        shapes = IconButtonDefaults.shapes(),
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(KotobyIcons.Redo, contentDescription = stringResource(R.string.rdr_redo))
                     }
                     val annotateActive = state.activeTool != AnnotTool.NONE || annotateBarExpanded
                     FilledIconToggleButton(
@@ -708,6 +732,7 @@ fun ReaderScreen(
                             }
                         },
                         shapes = IconButtonDefaults.toggleableShapes(),
+                        modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
                             imageVector = if (annotateActive) KotobyIcons.Check else KotobyIcons.Highlight,
@@ -729,18 +754,24 @@ fun ReaderScreen(
 
     // Bottom sheets & dialogs
     if (showCropSheet) {
-        CropAndDisplaySheet(
+        CropAndNavigationSheet(
             cropSettings = state.cropSettings,
-            themeConfig = state.themeConfig,
             scrollMode = state.scrollMode,
             readingDirection = state.readingDirection,
-            brightnessOverride = state.brightnessOverride,
             onCropChange = viewModel::updateCropSettings,
-            onThemeChange = viewModel::updateThemeConfig,
             onScrollModeChange = viewModel::setScrollMode,
             onDirectionChange = viewModel::setReadingDirection,
-            onBrightnessChange = viewModel::setBrightnessOverride,
             onDismiss = { showCropSheet = false },
+        )
+    }
+
+    if (showColorsSheet) {
+        ColorsAndBrightnessSheet(
+            themeConfig = state.themeConfig,
+            brightnessOverride = state.brightnessOverride,
+            onThemeChange = viewModel::updateThemeConfig,
+            onBrightnessChange = viewModel::setBrightnessOverride,
+            onDismiss = { showColorsSheet = false },
         )
     }
 
@@ -1028,7 +1059,7 @@ private fun VerticalPageScrubberHandle(
         targetValue = if (isDragging) {
             MaterialTheme.colorScheme.primary
         } else {
-            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = if (barsVisible) 0.96f else 0.72f)
+            MaterialTheme.colorScheme.surfaceContainerHighest
         },
         animationSpec = motion.fastEffectsSpec(),
         label = "thumbColor",
@@ -1042,11 +1073,6 @@ private fun VerticalPageScrubberHandle(
         animationSpec = motion.fastEffectsSpec(),
         label = "gripColor",
     )
-    val trackAlpha by animateFloatAsState(
-        targetValue = if (isDragging) 0.55f else if (barsVisible) 0.25f else 0f,
-        animationSpec = motion.defaultEffectsSpec(),
-        label = "trackAlpha",
-    )
 
     // Keep physical left-edge alignment and bubble placement independent of RTL/LTR locale.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -1058,19 +1084,8 @@ private fun VerticalPageScrubberHandle(
             val thumbHeightPx = with(density) { thumbHeight.toPx() }
             val trackHeightPx = constraints.maxHeight.toFloat()
             val maxTravelPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+            val latestMaxTravelPx by rememberUpdatedState(maxTravelPx)
             val thumbOffsetY = (displayedFraction * maxTravelPx).roundToInt()
-
-            // Subtle vertical track line
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 2.dp, top = thumbHeight / 2, bottom = thumbHeight / 2)
-                    .fillMaxHeight()
-                    .width(4.dp)
-                    .alpha(trackAlpha)
-                    .clip(RoundedCornerShape(50))
-                    .background(MaterialTheme.colorScheme.outline),
-            )
 
             // Handle thumb + adjacent live page bubble
             Row(
@@ -1081,9 +1096,10 @@ private fun VerticalPageScrubberHandle(
                 Box(
                     contentAlignment = Alignment.CenterStart,
                     modifier = Modifier
-                        .size(width = 40.dp, height = thumbHeight)
+                        .size(width = 40.dp, height = 58.dp)
                         .semantics { contentDescription = scrubberDesc }
-                        .pointerInput(pageCount, maxTravelPx) {
+                        // Key only on pageCount so animating thumb size never restarts the drag gesture.
+                        .pointerInput(pageCount) {
                             var lastEmittedPage = -1
                             detectVerticalDragGestures(
                                 onDragStart = {
@@ -1094,7 +1110,8 @@ private fun VerticalPageScrubberHandle(
                                 },
                                 onVerticalDrag = { change, dragAmount ->
                                     change.consume()
-                                    dragFraction = (dragFraction + dragAmount / maxTravelPx).coerceIn(0f, 1f)
+                                    val travel = latestMaxTravelPx.coerceAtLeast(1f)
+                                    dragFraction = (dragFraction + dragAmount / travel).coerceIn(0f, 1f)
                                     val targetPage = (dragFraction * maxPageIndex).roundToInt().coerceIn(0, maxPageIndex)
                                     if (targetPage != lastEmittedPage) {
                                         lastEmittedPage = targetPage

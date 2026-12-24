@@ -49,7 +49,7 @@
     <string name="lib_currently_reading">Currently reading</string>
     <string name="lib_tap_to_read">Tap to read</string>
     <string name="lib_completion_rate">Progress</string>
-    <string name="lib_continue_with_page">Continue reading (p. %1$d)</string>
+    <string name="lib_continue_with_page">Continue reading from page %1$d</string>
     <string name="lib_categories_header">Categories</string>
     <string name="lib_my_library_header">My library</string>
     <string name="lib_add_pdf_short">+ Add PDF</string>

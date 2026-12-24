@@ -80,4 +80,8 @@
     <string name="rdr_tool_done">Done</string>
     <string name="rdr_annotate">Annotate</string>
     <string name="rdr_page_scrubber">Page scrubber handle</string>
+    <string name="rdr_crop_sheet_title">Crop &amp; Navigation</string>
+    <string name="rdr_colors_sheet_title">Colors &amp; Brightness</string>
+    <string name="rdr_brightness_auto">Auto</string>
+    <string name="rdr_annot_color">Tool color</string>
 </resources>

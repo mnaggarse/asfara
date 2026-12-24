@@ -468,4 +468,10 @@ object KotobyIcons {
             stroked(2f) { moveTo(9f, 6f); lineTo(15f, 12f); lineTo(9f, 18f) }
         }
     }
+
+    val ChevronDown: ImageVector by lazy {
+        vec("ChevronDown") {
+            stroked(2f) { moveTo(6f, 9f); lineTo(12f, 15f); lineTo(18f, 9f) }
+        }
+    }
 }

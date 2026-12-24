@@ -80,4 +80,8 @@
     <string name="rdr_tool_done">تم</string>
     <string name="rdr_annotate">تعليق</string>
     <string name="rdr_page_scrubber">رافعة تقليب الصفحات</string>
+    <string name="rdr_crop_sheet_title">القص والتصفح</string>
+    <string name="rdr_colors_sheet_title">الألوان والسطوع</string>
+    <string name="rdr_brightness_auto">تلقائي</string>
+    <string name="rdr_annot_color">لون الأداة</string>
 </resources>
