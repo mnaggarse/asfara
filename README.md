@@ -272,7 +272,7 @@ Kotoby/
 
 ### 1. استنساخ المشروع
 ```bash
-git clone https://github.com/mnaggarse/kotoby.git
+git clone git@github.com:mnaggarse/kotoby.git
 cd kotoby
 ```
 
