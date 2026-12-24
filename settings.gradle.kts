@@ -24,3 +24,11 @@ dependencyResolutionManagement {
 
 rootProject.name = "Kotoby"
 include(":app")
+include(":core:model")
+include(":core:designsystem")
+include(":core:database")
+include(":core:datastore")
+include(":core:reader-engine")
+include(":feature:library")
+include(":feature:reader")
+include(":feature:settings")

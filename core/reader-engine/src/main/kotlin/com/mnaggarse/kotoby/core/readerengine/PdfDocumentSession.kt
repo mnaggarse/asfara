@@ -1,0 +1,767 @@
+package com.mnaggarse.kotoby.core.readerengine
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import com.mnaggarse.kotoby.core.model.AnnotCreateRequest
+import com.mnaggarse.kotoby.core.model.AnnotationType
+import com.mnaggarse.kotoby.core.model.NormalizedPoint
+import com.mnaggarse.kotoby.core.model.NormalizedRect
+import com.mnaggarse.kotoby.core.model.PageDimensions
+import com.mnaggarse.kotoby.core.model.PdfAnnotation
+import com.mnaggarse.kotoby.core.model.PdfDocumentMeta
+import com.mnaggarse.kotoby.core.model.PdfOutlineItem
+import com.mnaggarse.kotoby.core.model.ReaderThemeConfig
+import com.mnaggarse.kotoby.core.model.ReflowParagraph
+import com.mnaggarse.kotoby.core.model.SaveResult
+import com.mnaggarse.kotoby.core.model.SearchHit
+import com.mnaggarse.kotoby.core.model.TextHitbox
+import com.mnaggarse.kotoby.core.readerengine.ipc.EraPdfProcess
+import com.mnaggarse.kotoby.core.readerengine.ipc.StProtocol
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.Closeable
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+
+/**
+ * Thread-safe session wrapping a single open PDF inside an isolated `erapdf` child process.
+ * Works off a private working copy so incremental saves never risk corrupting the original SAF URI.
+ * Passwords remain strictly in memory for the session lifetime and are cleared on [close].
+ */
+class PdfDocumentSession internal constructor(
+    private val context: Context,
+    val sourceUri: Uri,
+    private val workingFile: File,
+    private var passwordChars: CharArray?,
+) : Closeable {
+
+    private val mutex = Mutex()
+    private var proc: EraPdfProcess? = null
+    private var pageCountInternal: Int = 0
+    private val dimsCache = HashMap<Int, PageDimensions>()
+    private val textCache = HashMap<Int, List<TextHitbox>>()
+    private var activeTheme: ReaderThemeConfig = ReaderThemeConfig()
+    private var loadedPages = HashSet<Int>()
+
+    val pageCount: Int get() = pageCountInternal
+
+    internal suspend fun openInitial(): OpenError? = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            startAndOpenInternal()
+        }
+    }
+
+    private fun startAndOpenInternal(): OpenError? {
+        runCatching { proc?.close() }
+        loadedPages.clear()
+        val p = EraPdfProcess(context)
+        return try {
+            p.start()
+            // Send theme config before opening document so MuPDF context initializes cleanly.
+            sendThemeConfigLocked(p, activeTheme)
+
+            val pfd = ParcelFileDescriptor.open(workingFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            val pwd = passwordChars?.let { String(it) }.orEmpty()
+            val res = pfd.use { p.openWithFd(it, pwd) }
+
+            when (res.result) {
+                StProtocol.RES_OK -> {
+                    val count = (res.items.firstOrNull() as? StProtocol.DataItem.IntItem)?.value ?: 0
+                    if (count <= 0) {
+                        p.close()
+                        OpenError.Failed("Document has 0 pages")
+                    } else {
+                        pageCountInternal = count
+                        proc = p
+                        // Register bundled IBM Plex Sans Arabic font for FreeText /AP generation.
+                        EraPdfProcess.ensureAnnotationFontFile(context)?.let { font ->
+                            runCatching {
+                                p.sendCommand(
+                                    StProtocol.CMD_REQ_PDF_SET_ANNOT_FONT,
+                                    listOf(StProtocol.DataItem.cString(font.absolutePath)),
+                                )
+                            }
+                        }
+                        null
+                    }
+                }
+                StProtocol.RES_MUPDF_PWD_NEED -> {
+                    p.close()
+                    OpenError.NeedsPassword
+                }
+                StProtocol.RES_MUPDF_PWD_WRONG -> {
+                    p.close()
+                    OpenError.WrongPassword
+                }
+                else -> {
+                    p.close()
+                    val msg = res.items.firstOrNull()?.asCString().orEmpty().ifBlank { "Open failed (${res.result})" }
+                    OpenError.Failed(msg)
+                }
+            }
+        } catch (t: Throwable) {
+            runCatching { p.close() }
+            OpenError.Failed(t.message ?: "Engine error")
+        }
+    }
+
+    private fun ensureProcess(): EraPdfProcess {
+        val current = proc
+        if (current != null && current.isAlive) return current
+        val err = startAndOpenInternal()
+        if (err != null) throw IllegalStateException("Failed to restart erapdf: $err")
+        return proc ?: throw IllegalStateException("erapdf unavailable")
+    }
+
+    private fun sendThemeConfigLocked(p: EraPdfProcess, theme: ReaderThemeConfig) {
+        val twilight = if (theme.colorMode.twilightEnabled) "1" else "0"
+        val invert = if (theme.invertImages) "1" else "0"
+        val fg = (theme.effectiveFontRgb and 0xFFFFFF).toString()
+        val bg = (theme.effectiveBgRgb and 0xFFFFFF).toString()
+        runCatching {
+            p.sendCommand(
+                StProtocol.CMD_REQ_SET_CONFIG,
+                listOf(
+                    StProtocol.DataItem.IntItem(StProtocol.CONFIG_MUPDF_TWILIGHT_MODE),
+                    StProtocol.DataItem.cString(twilight),
+                    StProtocol.DataItem.IntItem(StProtocol.CONFIG_CRE_FONT_COLOR),
+                    StProtocol.DataItem.cString(fg),
+                    StProtocol.DataItem.IntItem(StProtocol.CONFIG_CRE_BACKGROUND_COLOR),
+                    StProtocol.DataItem.cString(bg),
+                    StProtocol.DataItem.IntItem(StProtocol.CONFIG_MUPDF_INVERT_IMAGES),
+                    StProtocol.DataItem.cString(invert),
+                ),
+            )
+        }
+    }
+
+    suspend fun setThemeConfig(theme: ReaderThemeConfig) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            activeTheme = theme
+            val p = ensureProcess()
+            sendThemeConfigLocked(p, theme)
+        }
+    }
+
+    suspend fun getMetadata(): PdfDocumentMeta = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val p = ensureProcess()
+            val res = p.sendCommand(StProtocol.CMD_REQ_PDF_META)
+            if (res.result != StProtocol.RES_OK) return@withContext PdfDocumentMeta(pageCount = pageCountInternal)
+            PdfDocumentMeta(
+                title = res.items.getOrNull(0)?.asCString().orEmpty(),
+                author = res.items.getOrNull(1)?.asCString().orEmpty(),
+                subject = res.items.getOrNull(2)?.asCString().orEmpty(),
+                pageCount = pageCountInternal,
+            )
+        }
+    }
+
+    suspend fun getPageDimensions(pageIndex: Int): PageDimensions = mutex.withLock {
+        dimsCache[pageIndex]?.let { return@withLock it }
+        withContext(Dispatchers.IO) {
+            val p = ensureProcess()
+            val res = p.sendCommand(
+                StProtocol.CMD_REQ_PAGE_INFO,
+                listOf(StProtocol.DataItem.IntItem(pageIndex)),
+            )
+            val dims = if (res.result == StProtocol.RES_OK && res.items.isNotEmpty()) {
+                val arr = res.items[0].asFloatArray()
+                if (arr.size >= 2 && arr[0] > 0f && arr[1] > 0f) {
+                    PageDimensions(arr[0], arr[1])
+                } else {
+                    PageDimensions(595f, 842f)
+                }
+            } else {
+                PageDimensions(595f, 842f)
+            }
+            dimsCache[pageIndex] = dims
+            dims
+        }
+    }
+
+    suspend fun renderPage(
+        pageIndex: Int,
+        targetWidthPx: Int,
+        cropRect: NormalizedRect = NormalizedRect(0f, 0f, 1f, 1f),
+        preview: Boolean = false,
+    ): Bitmap? = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val p = ensureProcess()
+            val dims = dimsCache[pageIndex] ?: run {
+                val info = p.sendCommand(
+                    StProtocol.CMD_REQ_PAGE_INFO,
+                    listOf(StProtocol.DataItem.IntItem(pageIndex)),
+                )
+                val arr = info.items.firstOrNull()?.asFloatArray()
+                val d = if (arr != null && arr.size >= 2 && arr[0] > 0f && arr[1] > 0f) {
+                    PageDimensions(arr[0], arr[1])
+                } else {
+                    PageDimensions(595f, 842f)
+                }
+                dimsCache[pageIndex] = d
+                d
+            }
+
+            if (pageIndex !in loadedPages) {
+                val loadRes = p.sendCommand(
+                    StProtocol.CMD_REQ_PAGE,
+                    listOf(
+                        StProtocol.DataItem.IntItem(pageIndex),
+                        StProtocol.DataItem.IntItem(if (preview) 1 else 0),
+                    ),
+                )
+                if (loadRes.result != StProtocol.RES_OK) return@withContext null
+                loadedPages.add(pageIndex)
+                // Keep memory bounded by freeing distant pages.
+                if (loadedPages.size > 8) {
+                    val toFree = loadedPages.filter { abs(it - pageIndex) > 5 }
+                    for (old in toFree) {
+                        runCatching {
+                            p.sendCommand(StProtocol.CMD_REQ_PAGE_FREE, listOf(StProtocol.DataItem.IntItem(old)))
+                        }
+                        loadedPages.remove(old)
+                    }
+                }
+            }
+
+            val sliceL = cropRect.left.coerceIn(0f, 0.45f)
+            val sliceT = cropRect.top.coerceIn(0f, 0.45f)
+            val sliceR = cropRect.right.coerceIn(sliceL + 0.15f, 1f)
+            val sliceB = cropRect.bottom.coerceIn(sliceT + 0.15f, 1f)
+            val sliceW = sliceR - sliceL
+            val sliceH = sliceB - sliceT
+
+            val w = targetWidthPx.coerceIn(64, 2400)
+            val croppedRatio = (dims.heightPt * sliceH) / (dims.widthPt * sliceW)
+            val h = (w * croppedRatio).toInt().coerceIn(64, 3400)
+
+            val sx = w / (dims.widthPt * sliceW)
+            val sy = h / (dims.heightPt * sliceH)
+            val tx = -sliceL * dims.widthPt * sx
+            val ty = -sliceT * dims.heightPt * sy
+            val matrix = floatArrayOf(sx, 0f, 0f, sy, tx, ty)
+
+            val res = p.sendCommand(
+                StProtocol.CMD_REQ_PAGE_RENDER,
+                listOf(
+                    StProtocol.DataItem.IntItem(pageIndex),
+                    StProtocol.DataItem.IntItem(w),
+                    StProtocol.DataItem.IntItem(h),
+                    StProtocol.DataItem.floatArray(matrix),
+                    StProtocol.DataItem.IntItem(if (preview) 1 else 0),
+                ),
+            )
+            if (res.result != StProtocol.RES_OK) return@withContext null
+            val bytes = (res.items.firstOrNull() as? StProtocol.DataItem.BytesItem)?.bytes ?: return@withContext null
+            if (bytes.size != w * h * 4) return@withContext null
+
+            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(bytes))
+            bitmap
+        }
+    }
+
+    suspend fun computeSmartCrop(pageIndex: Int): NormalizedRect? = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val p = ensureProcess()
+            val dims = dimsCache[pageIndex] ?: run {
+                val info = p.sendCommand(
+                    StProtocol.CMD_REQ_PAGE_INFO,
+                    listOf(StProtocol.DataItem.IntItem(pageIndex)),
+                )
+                val arr = info.items.firstOrNull()?.asFloatArray()
+                val d = if (arr != null && arr.size >= 2 && arr[0] > 0f && arr[1] > 0f) {
+                    PageDimensions(arr[0], arr[1])
+                } else {
+                    PageDimensions(595f, 842f)
+                }
+                dimsCache[pageIndex] = d
+                d
+            }
+            val res = p.sendCommand(
+                StProtocol.CMD_REQ_SMART_CROP,
+                listOf(
+                    StProtocol.DataItem.IntItem(pageIndex),
+                    StProtocol.DataItem.FloatItem(dims.widthPt),
+                    StProtocol.DataItem.FloatItem(dims.heightPt),
+                    StProtocol.DataItem.FloatItem(0f),
+                    StProtocol.DataItem.FloatItem(0f),
+                    StProtocol.DataItem.FloatItem(1f),
+                    StProtocol.DataItem.FloatItem(1f),
+                ),
+            )
+            if (res.result != StProtocol.RES_OK || res.items.isEmpty()) return@withContext null
+            val arr = res.items[0].asFloatArray()
+            if (arr.size < 4) return@withContext null
+            NormalizedRect(
+                left = arr[0].coerceIn(0f, 0.35f),
+                top = arr[1].coerceIn(0f, 0.35f),
+                right = arr[2].coerceIn(0.65f, 1f),
+                bottom = arr[3].coerceIn(0.65f, 1f),
+            )
+        }
+    }
+
+    suspend fun getOutline(): List<PdfOutlineItem> = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val p = ensureProcess()
+            val res = p.sendCommand(StProtocol.CMD_REQ_OUTLINE)
+            if (res.result != StProtocol.RES_OK) return@withContext emptyList()
+            val result = mutableListOf<PdfOutlineItem>()
+            var idx = 0
+            while (idx + 2 < res.items.size) {
+                val words = res.items[idx] as? StProtocol.DataItem.WordsItem ?: break
+                val kind = words.w0
+                val pageNo = words.w1.toShort().toInt()
+                val level = (res.items[idx + 1] as? StProtocol.DataItem.IntItem)?.value ?: 0
+                val title = res.items[idx + 2].asCString()
+                idx += 3
+                var uri: String? = null
+                when (kind) {
+                    StProtocol.LINK_URI -> {
+                        if (idx < res.items.size) {
+                            uri = res.items[idx].asCString()
+                            idx += 1
+                        }
+                    }
+                    StProtocol.LINK_GOTO -> {
+                        idx += 2 // skip x, y floats
+                    }
+                }
+                if (title.isNotBlank() && pageNo >= 0) {
+                    result.add(PdfOutlineItem(level = level, title = title, pageIndex = pageNo, uri = uri))
+                }
+            }
+            result
+        }
+    }
+
+    suspend fun getPageTextHitboxes(pageIndex: Int): List<TextHitbox> = mutex.withLock {
+        textCache[pageIndex]?.let { return@withLock it }
+        withContext(Dispatchers.IO) {
+            val list = fetchTextHitboxesLocked(ensureProcess(), pageIndex)
+            textCache[pageIndex] = list
+            list
+        }
+    }
+
+    private fun fetchTextHitboxesLocked(p: EraPdfProcess, pageIndex: Int): List<TextHitbox> {
+        val res = p.sendCommand(
+            StProtocol.CMD_REQ_PAGE_TEXT,
+            listOf(StProtocol.DataItem.IntItem(pageIndex)),
+        )
+        if (res.result != StProtocol.RES_OK) return emptyList()
+        val list = mutableListOf<TextHitbox>()
+        var i = 0
+        while (i + 4 < res.items.size) {
+            val l = (res.items[i] as? StProtocol.DataItem.FloatItem)?.value ?: break
+            val t = (res.items[i + 1] as? StProtocol.DataItem.FloatItem)?.value ?: break
+            val r = (res.items[i + 2] as? StProtocol.DataItem.FloatItem)?.value ?: break
+            val b = (res.items[i + 3] as? StProtocol.DataItem.FloatItem)?.value ?: break
+            val txt = res.items[i + 4].asCString()
+            if (txt.isNotEmpty()) {
+                list.add(TextHitbox(NormalizedRect(l, t, r, b), txt))
+            }
+            i += 5
+        }
+        return list
+    }
+
+    suspend fun searchDocument(query: String, maxResults: Int = 80): List<SearchHit> = mutex.withLock {
+        val q = normalizeArabicSearch(query.trim())
+        if (q.isEmpty()) return@withLock emptyList()
+        withContext(Dispatchers.IO) {
+            val p = ensureProcess()
+            val hits = mutableListOf<SearchHit>()
+            for (page in 0 until pageCountInternal) {
+                if (hits.size >= maxResults) break
+                val boxes = textCache[page] ?: fetchTextHitboxesLocked(p, page).also { textCache[page] = it }
+                if (boxes.isEmpty()) continue
+                val full = buildString { boxes.forEach { append(it.text) } }
+                val normFull = normalizeArabicSearch(full)
+                var pos = normFull.indexOf(q)
+                while (pos >= 0 && hits.size < maxResults) {
+                    val start = (pos - 32).coerceAtLeast(0)
+                    val end = (pos + q.length + 48).coerceAtMost(full.length)
+                    val preview = full.substring(start, end).replace('\n', ' ').trim()
+                    hits.add(SearchHit(pageIndex = page, preview = preview, query = query))
+                    pos = normFull.indexOf(q, pos + q.length)
+                }
+            }
+            hits
+        }
+    }
+
+    suspend fun extractReflowParagraphs(pageIndex: Int): List<ReflowParagraph> {
+        val boxes = getPageTextHitboxes(pageIndex)
+        if (boxes.isEmpty()) return emptyList()
+        val lines = mutableListOf<Pair<Float, String>>()
+        val current = StringBuilder()
+        var currentLineTop = -1f
+        var currentLineHeightSum = 0f
+        var currentCount = 0
+
+        fun flushLine() {
+            val txt = current.toString().trim()
+            if (txt.isNotEmpty()) {
+                val avgH = if (currentCount > 0) currentLineHeightSum / currentCount else 0f
+                lines.add(avgH to txt)
+            }
+            current.clear()
+            currentLineHeightSum = 0f
+            currentCount = 0
+        }
+
+        for (box in boxes) {
+            if (box.text == "\n") {
+                flushLine()
+                currentLineTop = -1f
+                continue
+            }
+            if (currentLineTop >= 0f && abs(box.rect.top - currentLineTop) > 0.018f) {
+                flushLine()
+            }
+            currentLineTop = box.rect.top
+            current.append(box.text)
+            if (box.text.isNotBlank()) {
+                currentLineHeightSum += box.rect.height
+                currentCount++
+            }
+        }
+        flushLine()
+        if (lines.isEmpty()) return emptyList()
+
+        val medianH = lines.map { it.first }.sorted()[lines.size / 2]
+        return lines.map { (h, text) ->
+            val isHeading = medianH > 0f && h > medianH * 1.25f && text.length < 90
+            val isRtl = text.any { ch -> ch in '\u0600'..'\u06FF' || ch in '\uFE70'..'\uFEFC' }
+            ReflowParagraph(text = text, isHeading = isHeading, isRtl = isRtl)
+        }
+    }
+
+    suspend fun getAnnotations(pageIndexOrAll: Int = -1): List<PdfAnnotation> = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val p = ensureProcess()
+            val arg = if (pageIndexOrAll < 0) -1 else pageIndexOrAll
+            val res = p.sendCommand(
+                StProtocol.CMD_REQ_PDF_GET_ANNOTS,
+                listOf(StProtocol.DataItem.IntItem(arg)),
+            )
+            if (res.result != StProtocol.RES_OK || res.items.isEmpty()) return@withContext emptyList()
+            val count = (res.items[0] as? StProtocol.DataItem.IntItem)?.value ?: 0
+            val out = mutableListOf<PdfAnnotation>()
+            var i = 1
+            repeat(count) {
+                if (i + 12 >= res.items.size) return@withContext out
+                val objNum = (res.items[i++] as? StProtocol.DataItem.IntItem)?.value ?: return@withContext out
+                val pageIdx = (res.items[i++] as? StProtocol.DataItem.IntItem)?.value ?: return@withContext out
+                val typeCode = (res.items[i++] as? StProtocol.DataItem.IntItem)?.value ?: return@withContext out
+                val rectArr = res.items[i++].asFloatArray()
+                val colorArr = res.items[i++].asFloatArray()
+                val opacity = (res.items[i++] as? StProtocol.DataItem.FloatItem)?.value ?: 0.5f
+                val borderWidth = (res.items[i++] as? StProtocol.DataItem.FloatItem)?.value ?: 2f
+                val fontSize = (res.items[i++] as? StProtocol.DataItem.FloatItem)?.value ?: 14f
+                val contents = res.items[i++].asCString()
+                val author = res.items[i++].asCString()
+                val modDate = res.items[i++].asCString()
+                val quadLen = (res.items[i++] as? StProtocol.DataItem.IntItem)?.value ?: 0
+                val quadArr = if (quadLen > 0 && i < res.items.size) res.items[i++].asFloatArray() else FloatArray(0)
+                val inkLen = (res.items[i++] as? StProtocol.DataItem.IntItem)?.value ?: 0
+                val inkArr = if (inkLen > 0 && i < res.items.size) res.items[i++].asFloatArray() else FloatArray(0)
+
+                val type = AnnotationType.fromIpcCode(typeCode) ?: return@repeat
+                val rect = if (rectArr.size >= 4) NormalizedRect(rectArr[0], rectArr[1], rectArr[2], rectArr[3])
+                else NormalizedRect(0f, 0f, 0f, 0f)
+                val rgb = if (colorArr.size >= 3) floatRgbToInt(colorArr[0], colorArr[1], colorArr[2]) else 0xFDE047
+
+                val quads = mutableListOf<NormalizedRect>()
+                var q = 0
+                while (q + 3 < quadArr.size) {
+                    quads.add(NormalizedRect(quadArr[q], quadArr[q + 1], quadArr[q + 2], quadArr[q + 3]))
+                    q += 4
+                }
+
+                val strokes = mutableListOf<List<NormalizedPoint>>()
+                if (inkArr.isNotEmpty()) {
+                    var k = 0
+                    val sCount = inkArr[k++].toInt()
+                    repeat(sCount) {
+                        if (k >= inkArr.size) return@repeat
+                        val pCount = inkArr[k++].toInt()
+                        val pts = mutableListOf<NormalizedPoint>()
+                        repeat(pCount) {
+                            if (k + 1 < inkArr.size) {
+                                pts.add(NormalizedPoint(inkArr[k], inkArr[k + 1]))
+                                k += 2
+                            }
+                        }
+                        if (pts.isNotEmpty()) strokes.add(pts)
+                    }
+                }
+
+                out.add(
+                    PdfAnnotation(
+                        objNum = objNum,
+                        pageIndex = pageIdx,
+                        type = type,
+                        rect = rect,
+                        colorRgb = rgb,
+                        opacity = opacity,
+                        borderWidth = borderWidth,
+                        fontSize = fontSize,
+                        contents = contents,
+                        author = author,
+                        modDate = modDate,
+                        quadRects = quads,
+                        inkStrokes = strokes,
+                    ),
+                )
+            }
+            out
+        }
+    }
+
+    suspend fun addAnnotation(req: AnnotCreateRequest): Int? = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val p = ensureProcess()
+            val quadFloats = FloatArray(req.quadRects.size * 4)
+            req.quadRects.forEachIndexed { idx, r ->
+                quadFloats[idx * 4] = r.left
+                quadFloats[idx * 4 + 1] = r.top
+                quadFloats[idx * 4 + 2] = r.right
+                quadFloats[idx * 4 + 3] = r.bottom
+            }
+
+            val inkList = mutableListOf<Float>()
+            if (req.inkStrokes.isNotEmpty()) {
+                inkList.add(req.inkStrokes.size.toFloat())
+                req.inkStrokes.forEach { stroke ->
+                    inkList.add(stroke.size.toFloat())
+                    stroke.forEach { pt ->
+                        inkList.add(pt.x)
+                        inkList.add(pt.y)
+                    }
+                }
+            }
+            val inkFloats = inkList.toFloatArray()
+
+            val items = mutableListOf<StProtocol.DataItem>(
+                StProtocol.DataItem.IntItem(req.pageIndex),
+                StProtocol.DataItem.IntItem(req.type.ipcCode),
+                StProtocol.DataItem.floatArray(floatArrayOf(req.rect.left, req.rect.top, req.rect.right, req.rect.bottom)),
+                StProtocol.DataItem.floatArray(intRgbToFloat(req.colorRgb)),
+                StProtocol.DataItem.FloatItem(req.opacity),
+                StProtocol.DataItem.FloatItem(req.borderWidth),
+                StProtocol.DataItem.FloatItem(req.fontSize),
+                StProtocol.DataItem.cString(req.contents),
+                StProtocol.DataItem.cString(req.author),
+                StProtocol.DataItem.IntItem(quadFloats.size),
+            )
+            if (quadFloats.isNotEmpty()) items.add(StProtocol.DataItem.floatArray(quadFloats))
+            items.add(StProtocol.DataItem.IntItem(inkFloats.size))
+            if (inkFloats.isNotEmpty()) items.add(StProtocol.DataItem.floatArray(inkFloats))
+
+            val res = p.sendCommand(StProtocol.CMD_REQ_PDF_ADD_ANNOT, items)
+            if (res.result != StProtocol.RES_OK) return@withContext null
+            loadedPages.remove(req.pageIndex)
+            (res.items.firstOrNull() as? StProtocol.DataItem.IntItem)?.value
+        }
+    }
+
+    suspend fun updateAnnotation(
+        pageIndex: Int,
+        objNum: Int,
+        colorRgb: Int,
+        opacity: Float,
+        fontSize: Float,
+        contents: String,
+    ): Boolean = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val p = ensureProcess()
+            val res = p.sendCommand(
+                StProtocol.CMD_REQ_PDF_UPDATE_ANNOT,
+                listOf(
+                    StProtocol.DataItem.IntItem(pageIndex),
+                    StProtocol.DataItem.IntItem(objNum),
+                    StProtocol.DataItem.floatArray(intRgbToFloat(colorRgb)),
+                    StProtocol.DataItem.FloatItem(opacity),
+                    StProtocol.DataItem.FloatItem(fontSize),
+                    StProtocol.DataItem.cString(contents),
+                ),
+            )
+            if (res.result == StProtocol.RES_OK) {
+                loadedPages.remove(pageIndex)
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    suspend fun deleteAnnotation(pageIndex: Int, objNum: Int): Boolean = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val p = ensureProcess()
+            val res = p.sendCommand(
+                StProtocol.CMD_REQ_PDF_DELETE_ANNOT,
+                listOf(
+                    StProtocol.DataItem.IntItem(pageIndex),
+                    StProtocol.DataItem.IntItem(objNum),
+                ),
+            )
+            if (res.result == StProtocol.RES_OK) {
+                loadedPages.remove(pageIndex)
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    suspend fun isDirty(): Boolean = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val p = proc ?: return@withContext false
+            if (!p.isAlive) return@withContext false
+            val res = runCatching { p.sendCommand(StProtocol.CMD_REQ_PDF_GET_DIRTY) }.getOrNull()
+            (res?.items?.firstOrNull() as? StProtocol.DataItem.IntItem)?.value == 1
+        }
+    }
+
+    /**
+     * Performs an incremental write to a temporary file cloned from [workingFile], then atomically
+     * writes the verified bytes back to [sourceUri]. Falls back to [SaveResult.ReadOnlyNeedsCopy]
+     * if the SAF provider rejects writes.
+     */
+    suspend fun saveToOriginalUri(preferIncremental: Boolean = true): SaveResult = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val outFile = writeToTempFileLocked(preferIncremental)
+                ?: return@withContext SaveResult.Error("Failed to serialize PDF")
+            val (savedFile, incremental) = outFile
+
+            val writeResult = writeFileToUri(savedFile, sourceUri)
+            if (writeResult is SaveResult.Saved) {
+                // Swap working copy cleanly and reload process to stay aligned with saved xref offsets.
+                runCatching {
+                    savedFile.copyTo(workingFile, overwrite = true)
+                    savedFile.delete()
+                }
+                startAndOpenInternal()
+                SaveResult.Saved(incremental)
+            } else {
+                savedFile.delete()
+                writeResult
+            }
+        }
+    }
+
+    suspend fun saveCopyToUri(destUri: Uri): SaveResult = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val outFile = writeToTempFileLocked(preferIncremental = true)
+                ?: return@withContext SaveResult.Error("Failed to serialize PDF")
+            val (savedFile, incremental) = outFile
+            val writeResult = writeFileToUri(savedFile, destUri)
+            savedFile.delete()
+            if (writeResult is SaveResult.Saved) SaveResult.Saved(incremental) else writeResult
+        }
+    }
+
+    private fun writeToTempFileLocked(preferIncremental: Boolean): Pair<File, Boolean>? {
+        val p = ensureProcess()
+        val tempSave = File(workingFile.parentFile, "${workingFile.nameWithoutExtension}_save_${System.nanoTime()}.pdf")
+        return try {
+            // Incremental save appends to the existing bytes, so seed tempSave from workingFile first.
+            workingFile.copyTo(tempSave, overwrite = true)
+            val res = p.sendCommand(
+                StProtocol.CMD_REQ_PDF_SAVE,
+                listOf(
+                    StProtocol.DataItem.cString(tempSave.absolutePath),
+                    StProtocol.DataItem.IntItem(if (preferIncremental) 1 else 0),
+                ),
+            )
+            if (res.result != StProtocol.RES_OK || !tempSave.exists() || tempSave.length() < 64L) {
+                tempSave.delete()
+                null
+            } else {
+                val incremental = (res.items.firstOrNull() as? StProtocol.DataItem.IntItem)?.value == 1
+                tempSave to incremental
+            }
+        } catch (_: Throwable) {
+            tempSave.delete()
+            null
+        }
+    }
+
+    private fun writeFileToUri(file: File, targetUri: Uri): SaveResult {
+        return try {
+            val out = context.contentResolver.openOutputStream(targetUri, "rwt")
+                ?: context.contentResolver.openOutputStream(targetUri, "wt")
+                ?: return SaveResult.ReadOnlyNeedsCopy
+            out.use { os ->
+                file.inputStream().use { input ->
+                    input.copyTo(os, bufferSize = 64 * 1024)
+                }
+                os.flush()
+            }
+            SaveResult.Saved(incremental = true)
+        } catch (_: SecurityException) {
+            SaveResult.ReadOnlyNeedsCopy
+        } catch (_: UnsupportedOperationException) {
+            SaveResult.ReadOnlyNeedsCopy
+        } catch (e: Exception) {
+            SaveResult.Error(e.message ?: "Write error")
+        }
+    }
+
+    override fun close() {
+        runCatching { proc?.close() }
+        proc = null
+        // Wipe password from memory.
+        passwordChars?.fill('\u0000')
+        passwordChars = null
+        dimsCache.clear()
+        textCache.clear()
+        loadedPages.clear()
+        runCatching { workingFile.delete() }
+    }
+
+    companion object {
+        private fun intRgbToFloat(rgb: Int): FloatArray = floatArrayOf(
+            ((rgb shr 16) and 0xFF) / 255f,
+            ((rgb shr 8) and 0xFF) / 255f,
+            (rgb and 0xFF) / 255f,
+        )
+
+        private fun floatRgbToInt(r: Float, g: Float, b: Float): Int {
+            val ri = (r.coerceIn(0f, 1f) * 255f).toInt()
+            val gi = (g.coerceIn(0f, 1f) * 255f).toInt()
+            val bi = (b.coerceIn(0f, 1f) * 255f).toInt()
+            return (ri shl 16) or (gi shl 8) or bi
+        }
+
+        private fun normalizeArabicSearch(input: String): String {
+            val sb = StringBuilder(input.length)
+            for (ch in input.lowercase()) {
+                when (ch) {
+                    in '\u064B'..'\u065F', '\u0670', '\u0640' -> continue // Strip tashkeel & tatweel
+                    '\u0622', '\u0623', '\u0625', '\u0671' -> sb.append('\u0627') // Normalize Alef forms
+                    '\u0629' -> sb.append('\u0647') // Teh Marbuta -> Heh for flexible match
+                    '\u0649' -> sb.append('\u064A') // Alef Maksura -> Yeh
+                    else -> sb.append(ch)
+                }
+            }
+            return sb.toString()
+        }
+    }
+}
+
+sealed interface OpenError {
+    data object NeedsPassword : OpenError
+    data object WrongPassword : OpenError
+    data class Failed(val message: String) : OpenError
+}

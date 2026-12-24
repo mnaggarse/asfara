@@ -1,0 +1,136 @@
+package com.mnaggarse.kotoby.core.database.entity
+
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+import com.mnaggarse.kotoby.core.model.Book
+import com.mnaggarse.kotoby.core.model.BookCollection
+import com.mnaggarse.kotoby.core.model.Bookmark
+import com.mnaggarse.kotoby.core.model.PageColorMode
+import com.mnaggarse.kotoby.core.model.PageScrollMode
+import com.mnaggarse.kotoby.core.model.ReadingDirection
+
+@Entity(
+    tableName = "books",
+    indices = [Index(value = ["uri"], unique = true)],
+)
+data class BookEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val uri: String,
+    val title: String,
+    val author: String = "",
+    val pageCount: Int = 0,
+    val currentPage: Int = 0,
+    val coverPath: String? = null,
+    val fileSizeBytes: Long = 0L,
+    val isFavorite: Boolean = false,
+    val addedAtEpochMs: Long = 0L,
+    val lastOpenedAtEpochMs: Long? = null,
+    val scrollModeOverride: String? = null,
+    val directionOverride: String? = null,
+    val autoCropEnabled: Boolean? = null,
+    val cropLeft: Float = 0f,
+    val cropTop: Float = 0f,
+    val cropRight: Float = 0f,
+    val cropBottom: Float = 0f,
+    val colorModeOverride: String? = null,
+    val invertImagesOverride: Boolean? = null,
+    val customFgColor: Int? = null,
+    val customBgColor: Int? = null,
+)
+
+@Entity(
+    tableName = "collections",
+    indices = [Index(value = ["name"], unique = true)],
+)
+data class CollectionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val createdAtEpochMs: Long = 0L,
+)
+
+@Entity(
+    tableName = "book_collection_cross_ref",
+    primaryKeys = ["bookId", "collectionId"],
+    foreignKeys = [
+        ForeignKey(
+            entity = BookEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["bookId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+        ForeignKey(
+            entity = CollectionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["collectionId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("collectionId")],
+)
+data class BookCollectionCrossRef(
+    val bookId: Long,
+    val collectionId: Long,
+)
+
+@Entity(
+    tableName = "bookmarks",
+    foreignKeys = [
+        ForeignKey(
+            entity = BookEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["bookId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("bookId")],
+)
+data class BookmarkEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val bookId: Long,
+    val pageIndex: Int,
+    val label: String = "",
+    val createdAtEpochMs: Long = 0L,
+)
+
+fun BookEntity.toDomain(collectionIds: List<Long> = emptyList()): Book = Book(
+    id = id,
+    uri = uri,
+    title = title,
+    author = author,
+    pageCount = pageCount,
+    currentPage = currentPage,
+    coverPath = coverPath,
+    fileSizeBytes = fileSizeBytes,
+    isFavorite = isFavorite,
+    addedAtEpochMs = addedAtEpochMs,
+    lastOpenedAtEpochMs = lastOpenedAtEpochMs,
+    scrollModeOverride = scrollModeOverride?.let { runCatching { PageScrollMode.valueOf(it) }.getOrNull() },
+    directionOverride = directionOverride?.let { runCatching { ReadingDirection.valueOf(it) }.getOrNull() },
+    autoCropEnabled = autoCropEnabled,
+    cropLeft = cropLeft,
+    cropTop = cropTop,
+    cropRight = cropRight,
+    cropBottom = cropBottom,
+    colorModeOverride = colorModeOverride?.let { runCatching { PageColorMode.valueOf(it) }.getOrNull() },
+    invertImagesOverride = invertImagesOverride,
+    customFgColor = customFgColor,
+    customBgColor = customBgColor,
+    collectionIds = collectionIds,
+)
+
+fun CollectionEntity.toDomain(bookCount: Int = 0): BookCollection = BookCollection(
+    id = id,
+    name = name,
+    createdAtEpochMs = createdAtEpochMs,
+    bookCount = bookCount,
+)
+
+fun BookmarkEntity.toDomain(): Bookmark = Bookmark(
+    id = id,
+    bookId = bookId,
+    pageIndex = pageIndex,
+    label = label,
+    createdAtEpochMs = createdAtEpochMs,
+)

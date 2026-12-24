@@ -393,6 +393,7 @@ private:
 
     std::wstring cachedHitboxesPageText = std::wstring();
     int cachedHitboxesPageNum = -1;
+    std::string annotationFontPath;
 public:
     MuPdfBridge();
     ~MuPdfBridge();
@@ -451,6 +452,16 @@ protected:
     void processSmartColontitles(CmdRequest &request, CmdResponse &response);
     void processRegisterColontitles(CmdRequest &request, CmdResponse &response);
     void processSmartColontitlesText(CmdRequest &request, CmdResponse &response);
+
+    void processGetAnnots(CmdRequest &request, CmdResponse &response);
+    void processAddAnnot(CmdRequest &request, CmdResponse &response);
+    void processUpdateAnnot(CmdRequest &request, CmdResponse &response);
+    void processDeleteAnnot(CmdRequest &request, CmdResponse &response);
+    void processSavePdf(CmdRequest &request, CmdResponse &response);
+    void processPdfMeta(CmdRequest &request, CmdResponse &response);
+    void processGetDirty(CmdRequest &request, CmdResponse &response);
+    void processSetAnnotFont(CmdRequest &request, CmdResponse &response);
+    void invalidatePageCache(uint32_t pageIndex);
 
     void applyLayersMask();
 

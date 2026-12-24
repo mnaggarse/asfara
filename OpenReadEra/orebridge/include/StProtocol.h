@@ -130,6 +130,24 @@
 #define CMD_REQ_CALCULATE_COLONTITLES_TEXT 92
 #define CMD_RES_CALCULATE_COLONTITLES_TEXT 93
 
+// Kotoby PDF Annotations, Metadata & Saving extensions
+#define CMD_REQ_PDF_GET_ANNOTS      94
+#define CMD_RES_PDF_GET_ANNOTS      95
+#define CMD_REQ_PDF_ADD_ANNOT       96
+#define CMD_RES_PDF_ADD_ANNOT       97
+#define CMD_REQ_PDF_UPDATE_ANNOT    98
+#define CMD_RES_PDF_UPDATE_ANNOT    99
+#define CMD_REQ_PDF_DELETE_ANNOT    100
+#define CMD_RES_PDF_DELETE_ANNOT    101
+#define CMD_REQ_PDF_SAVE            102
+#define CMD_RES_PDF_SAVE            103
+#define CMD_REQ_PDF_META            104
+#define CMD_RES_PDF_META            105
+#define CMD_REQ_PDF_GET_DIRTY       106
+#define CMD_RES_PDF_GET_DIRTY       107
+#define CMD_REQ_PDF_SET_ANNOT_FONT  108
+#define CMD_RES_PDF_SET_ANNOT_FONT  109
+
 #define CMD_REQ_INSTALL_FONTS 64
 #define CMD_RES_INSTALL_FONTS 65
 

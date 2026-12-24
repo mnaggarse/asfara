@@ -1,0 +1,99 @@
+package com.mnaggarse.kotoby.core.database.dao
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import com.mnaggarse.kotoby.core.database.entity.BookCollectionCrossRef
+import com.mnaggarse.kotoby.core.database.entity.BookEntity
+import com.mnaggarse.kotoby.core.database.entity.BookmarkEntity
+import com.mnaggarse.kotoby.core.database.entity.CollectionEntity
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface BookDao {
+    @Query("SELECT * FROM books ORDER BY COALESCE(lastOpenedAtEpochMs, addedAtEpochMs) DESC")
+    fun observeAllBooks(): Flow<List<BookEntity>>
+
+    @Query("SELECT * FROM books")
+    suspend fun getAllBooksOnce(): List<BookEntity>
+
+    @Query("SELECT * FROM books WHERE id = :id LIMIT 1")
+    fun observeBook(id: Long): Flow<BookEntity?>
+
+    @Query("SELECT * FROM books WHERE id = :id LIMIT 1")
+    suspend fun getBookById(id: Long): BookEntity?
+
+    @Query("SELECT * FROM books WHERE uri = :uri LIMIT 1")
+    suspend fun getBookByUri(uri: String): BookEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertBook(book: BookEntity): Long
+
+    @Update
+    suspend fun updateBook(book: BookEntity)
+
+    @Query("UPDATE books SET currentPage = :page, lastOpenedAtEpochMs = :timestamp WHERE id = :bookId")
+    suspend fun updateProgress(bookId: Long, page: Int, timestamp: Long)
+
+    @Query("UPDATE books SET pageCount = :pageCount, title = :title, author = :author, coverPath = :coverPath WHERE id = :bookId")
+    suspend fun updateMetadata(bookId: Long, pageCount: Int, title: String, author: String, coverPath: String?)
+
+    @Query("UPDATE books SET isFavorite = :favorite WHERE id = :bookId")
+    suspend fun updateFavorite(bookId: Long, favorite: Boolean)
+
+    @Query("UPDATE books SET title = :title WHERE id = :bookId")
+    suspend fun renameBook(bookId: Long, title: String)
+
+    @Query("UPDATE books SET scrollModeOverride = :scrollMode, directionOverride = :direction WHERE id = :bookId")
+    suspend fun updatePagingPrefs(bookId: Long, scrollMode: String?, direction: String?)
+
+    @Query("UPDATE books SET autoCropEnabled = :autoCrop, cropLeft = :left, cropTop = :top, cropRight = :right, cropBottom = :bottom WHERE id = :bookId")
+    suspend fun updateCropPrefs(bookId: Long, autoCrop: Boolean?, left: Float, top: Float, right: Float, bottom: Float)
+
+    @Query("UPDATE books SET colorModeOverride = :colorMode, invertImagesOverride = :invertImages, customFgColor = :fg, customBgColor = :bg WHERE id = :bookId")
+    suspend fun updateColorPrefs(bookId: Long, colorMode: String?, invertImages: Boolean?, fg: Int?, bg: Int?)
+
+    @Query("DELETE FROM books WHERE id = :bookId")
+    suspend fun deleteBookById(bookId: Long)
+}
+
+@Dao
+interface CollectionDao {
+    @Query("SELECT * FROM collections ORDER BY name COLLATE NOCASE ASC")
+    fun observeCollections(): Flow<List<CollectionEntity>>
+
+    @Query("SELECT * FROM book_collection_cross_ref")
+    fun observeAllCrossRefs(): Flow<List<BookCollectionCrossRef>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCollection(collection: CollectionEntity): Long
+
+    @Query("DELETE FROM collections WHERE id = :collectionId")
+    suspend fun deleteCollection(collectionId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addBookToCollection(ref: BookCollectionCrossRef)
+
+    @Query("DELETE FROM book_collection_cross_ref WHERE bookId = :bookId AND collectionId = :collectionId")
+    suspend fun removeBookFromCollection(bookId: Long, collectionId: Long)
+}
+
+@Dao
+interface BookmarkDao {
+    @Query("SELECT * FROM bookmarks WHERE bookId = :bookId ORDER BY pageIndex ASC")
+    fun observeBookmarksForBook(bookId: Long): Flow<List<BookmarkEntity>>
+
+    @Query("SELECT * FROM bookmarks WHERE bookId = :bookId AND pageIndex = :pageIndex LIMIT 1")
+    suspend fun getBookmark(bookId: Long, pageIndex: Int): BookmarkEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBookmark(bookmark: BookmarkEntity): Long
+
+    @Query("DELETE FROM bookmarks WHERE id = :id")
+    suspend fun deleteBookmarkById(id: Long)
+
+    @Query("DELETE FROM bookmarks WHERE bookId = :bookId AND pageIndex = :pageIndex")
+    suspend fun deleteBookmarkAtPage(bookId: Long, pageIndex: Int)
+}

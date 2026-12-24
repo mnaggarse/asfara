@@ -185,6 +185,30 @@ void MuPdfBridge::process(CmdRequest &request, CmdResponse &response)
         case CMD_REQ_CALCULATE_COLONTITLES_TEXT:
             processSmartColontitlesText(request, response);
             break;
+        case CMD_REQ_PDF_GET_ANNOTS:
+            processGetAnnots(request, response);
+            break;
+        case CMD_REQ_PDF_ADD_ANNOT:
+            processAddAnnot(request, response);
+            break;
+        case CMD_REQ_PDF_UPDATE_ANNOT:
+            processUpdateAnnot(request, response);
+            break;
+        case CMD_REQ_PDF_DELETE_ANNOT:
+            processDeleteAnnot(request, response);
+            break;
+        case CMD_REQ_PDF_SAVE:
+            processSavePdf(request, response);
+            break;
+        case CMD_REQ_PDF_META:
+            processPdfMeta(request, response);
+            break;
+        case CMD_REQ_PDF_GET_DIRTY:
+            processGetDirty(request, response);
+            break;
+        case CMD_REQ_PDF_SET_ANNOT_FONT:
+            processSetAnnotFont(request, response);
+            break;
         default:
             LE("Unknown request: %d", request.cmd);
             response.result = RES_UNKNOWN_CMD;
@@ -1167,8 +1191,11 @@ void MuPdfBridge::processSmartCrop(CmdRequest& request, CmdResponse& response)
     auto pixels = (uint8_t *) malloc(size);
 
     bool result = renderPage(page_index, new_w, new_h, pixels, &ctm);
+    eraConfig.applyToCtx(ctx);
+    ctx->erapdf_nightmode = config_invert_images;
     if (!result)
     {
+        if (pixels) { free(pixels); }
         response.result = RES_INTERNAL_ERROR;
         return;
     }
@@ -1241,8 +1268,11 @@ void MuPdfBridge::processSmartColontitles(CmdRequest& request, CmdResponse& resp
     auto pixels = (uint8_t *) malloc(size);
 
     bool result = renderPage(page_index, new_w, new_h, pixels, &ctm);
+    eraConfig.applyToCtx(ctx);
+    ctx->erapdf_nightmode = config_invert_images;
     if (!result)
     {
+        if (pixels) { free(pixels); }
         response.result = RES_INTERNAL_ERROR;
         return;
     }
