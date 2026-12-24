@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -141,7 +142,7 @@ fun ReaderPageView(
                 )
             }
             .then(
-                if (activeTool == AnnotTool.INK) {
+                if (activeTool == AnnotTool.INK || activeTool == AnnotTool.INK_HIGHLIGHT) {
                     Modifier.pointerInput(pageIndex, activeTool, cropRect, selectedColorRgb, inkStrokeWidth) {
                         detectDragGestures(
                             onDragStart = { start ->
@@ -247,7 +248,9 @@ fun ReaderPageView(
 
             // Live drag selection / markup preview
             if (dragPreviewRects.isNotEmpty()) {
-                val previewColor = Color(selectedColorRgb or 0xFF000000.toInt()).copy(alpha = 0.35f)
+                val isHighlightTool = activeTool == AnnotTool.HIGHLIGHT
+                val baseColor = Color(selectedColorRgb or 0xFF000000.toInt())
+                val previewColor = if (isHighlightTool) baseColor else baseColor.copy(alpha = 0.3f)
                 dragPreviewRects.forEach { r ->
                     val tl = toCanvas(r.left, r.top)
                     val br = toCanvas(r.right, r.bottom)
@@ -255,11 +258,12 @@ fun ReaderPageView(
                         color = previewColor,
                         topLeft = tl,
                         size = Size((br.x - tl.x).coerceAtLeast(1f), (br.y - tl.y).coerceAtLeast(1f)),
+                        blendMode = if (isHighlightTool) BlendMode.Darken else BlendMode.SrcOver,
                     )
                 }
             }
 
-            // Live Ink preview
+            // Live Ink / freehand highlighter preview (1:1 PDF-point width; 100% opacity Darken keeps overlap constant)
             if (liveInkPoints.isNotEmpty()) {
                 val path = Path()
                 val first = toCanvas(liveInkPoints[0].x, liveInkPoints[0].y)
@@ -268,14 +272,18 @@ fun ReaderPageView(
                     val p = toCanvas(liveInkPoints[i].x, liveInkPoints[i].y)
                     path.lineTo(p.x, p.y)
                 }
+                val visibleWidthPt = (dims.widthPt * cropRect.width).coerceAtLeast(1f)
+                val strokeWidthPx = (inkStrokeWidth * (w / visibleWidthPt)).coerceAtLeast(2f)
+                val isFreehandHighlighter = activeTool == AnnotTool.INK_HIGHLIGHT
                 drawPath(
                     path = path,
                     color = Color(selectedColorRgb or 0xFF000000.toInt()),
                     style = Stroke(
-                        width = (inkStrokeWidth * (w / 420f)).coerceIn(2f, 20f),
+                        width = strokeWidthPx,
                         cap = StrokeCap.Round,
                         join = StrokeJoin.Round,
                     ),
+                    blendMode = if (isFreehandHighlighter) BlendMode.Darken else BlendMode.SrcOver,
                 )
             }
         }

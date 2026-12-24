@@ -479,7 +479,7 @@ class PdfDocumentSession internal constructor(
                 val type = AnnotationType.fromIpcCode(typeCode) ?: return@repeat
                 val rect = if (rectArr.size >= 4) NormalizedRect(rectArr[0], rectArr[1], rectArr[2], rectArr[3])
                 else NormalizedRect(0f, 0f, 0f, 0f)
-                val rgb = if (colorArr.size >= 3) floatRgbToInt(colorArr[0], colorArr[1], colorArr[2]) else 0xFDE047
+                val rgb = if (colorArr.size >= 3) floatRgbToInt(colorArr[0], colorArr[1], colorArr[2]) else 0xFEF08A
 
                 val quads = mutableListOf<NormalizedRect>()
                 var q = 0

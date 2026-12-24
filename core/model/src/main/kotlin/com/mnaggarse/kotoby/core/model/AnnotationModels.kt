@@ -9,7 +9,8 @@ enum class AnnotationType(val ipcCode: Int) {
     STRIKEOUT(3),
     STICKY_NOTE(4),
     INK(5),
-    FREE_TEXT(6);
+    FREE_TEXT(6),
+    INK_HIGHLIGHT(7);
 
     companion object {
         fun fromIpcCode(code: Int): AnnotationType? = entries.firstOrNull { it.ipcCode == code }
@@ -23,6 +24,7 @@ enum class AnnotTool {
     UNDERLINE,
     STRIKEOUT,
     INK,
+    INK_HIGHLIGHT,
     STICKY_NOTE,
     FREE_TEXT,
     ERASER,
@@ -78,10 +80,7 @@ data class AnnotCreateRequest(
     val type: AnnotationType,
     val rect: NormalizedRect,
     val colorRgb: Int,
-    val opacity: Float = when (type) {
-        AnnotationType.HIGHLIGHT -> 0.42f
-        else -> 1f
-    },
+    val opacity: Float = 1f,
     val borderWidth: Float = 2.5f,
     val fontSize: Float = 15f,
     val contents: String = "",

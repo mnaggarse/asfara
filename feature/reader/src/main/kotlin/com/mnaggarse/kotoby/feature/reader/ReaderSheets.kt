@@ -448,6 +448,7 @@ fun NavigationPanelSheet(
                                     AnnotationType.STRIKEOUT -> R.string.rdr_annot_strikeout
                                     AnnotationType.STICKY_NOTE -> R.string.rdr_annot_note
                                     AnnotationType.INK -> R.string.rdr_annot_ink
+                                    AnnotationType.INK_HIGHLIGHT -> R.string.rdr_tool_ink_highlight
                                     AnnotationType.FREE_TEXT -> R.string.rdr_annot_freetext
                                 }
                                 ListItem(

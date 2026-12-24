@@ -26,6 +26,7 @@ constexpr int ANNOT_TYPE_STRIKEOUT = 3;
 constexpr int ANNOT_TYPE_TEXT = 4;
 constexpr int ANNOT_TYPE_INK = 5;
 constexpr int ANNOT_TYPE_FREETEXT = 6;
+constexpr int ANNOT_TYPE_INK_HIGHLIGHT = 7;
 
 fz_buffer *copyToFzBuffer(fz_context *ctx, const void *data, size_t size) {
     unsigned char *mem = static_cast<unsigned char *>(fz_malloc(ctx, size > 0 ? static_cast<int>(size) : 1));
@@ -42,6 +43,7 @@ bool toFzAnnotType(int t, fz_annot_type *out) {
         case ANNOT_TYPE_STRIKEOUT: *out = FZ_ANNOT_STRIKEOUT; return true;
         case ANNOT_TYPE_TEXT: *out = FZ_ANNOT_TEXT; return true;
         case ANNOT_TYPE_INK: *out = FZ_ANNOT_INK; return true;
+        case ANNOT_TYPE_INK_HIGHLIGHT: *out = FZ_ANNOT_INK; return true;
         case ANNOT_TYPE_FREETEXT: *out = FZ_ANNOT_FREETEXT; return true;
         default: return false;
     }
@@ -129,7 +131,7 @@ void appendFloat(std::string &s, float v) {
     s += buf;
 }
 
-void putExtGState(fz_context *ctx, pdf_document *doc, pdf_obj *apObj, float alpha, bool multiply) {
+void putExtGState(fz_context *ctx, pdf_document *doc, pdf_obj *apObj, float alpha, const char *blendMode) {
     pdf_obj *res = pdf_dict_get(ctx, apObj, PDF_NAME_Resources);
     if (!res) {
         res = pdf_new_dict(ctx, doc, 2);
@@ -144,16 +146,16 @@ void putExtGState(fz_context *ctx, pdf_document *doc, pdf_obj *apObj, float alph
     pdf_dict_puts_drop(ctx, gs, "Type", pdf_new_name(ctx, doc, "ExtGState"));
     pdf_dict_puts_drop(ctx, gs, "ca", pdf_new_real(ctx, doc, alpha));
     pdf_dict_puts_drop(ctx, gs, "CA", pdf_new_real(ctx, doc, alpha));
-    if (multiply) {
-        pdf_dict_puts_drop(ctx, gs, "BM", pdf_new_name(ctx, doc, "Multiply"));
+    if (blendMode && blendMode[0] != '\0') {
+        pdf_dict_puts_drop(ctx, gs, "BM", pdf_new_name(ctx, doc, blendMode));
     }
     pdf_dict_puts_drop(ctx, gsDict, "GS0", gs);
 }
 
-void setApStream(fz_context *ctx, pdf_document *doc, pdf_annot *annot, const fz_rect &pdfBbox, const std::string &ops, float alpha, bool multiply, pdf_obj *fontDictOrNull = nullptr) {
+void setApStream(fz_context *ctx, pdf_document *doc, pdf_annot *annot, const fz_rect &pdfBbox, const std::string &ops, float alpha, const char *blendMode = nullptr, pdf_obj *fontDictOrNull = nullptr) {
     fz_matrix identity = fz_identity;
     pdf_obj *apObj = pdf_new_xobject(ctx, doc, &pdfBbox, &identity);
-    putExtGState(ctx, doc, apObj, alpha, multiply);
+    putExtGState(ctx, doc, apObj, alpha, blendMode);
 
     if (fontDictOrNull) {
         pdf_obj *res = pdf_dict_get(ctx, apObj, PDF_NAME_Resources);
@@ -250,7 +252,34 @@ void buildMarkupAppearance(
         }
     }
     ops += "Q\n";
-    setApStream(ctx, doc, annot, bbox, ops, alpha, type == ANNOT_TYPE_HIGHLIGHT);
+    // Use Darken blend mode at 100% opacity so overlapping highlights never darken while black text stays crisp.
+    const bool isHighlight = (type == ANNOT_TYPE_HIGHLIGHT);
+    setApStream(ctx, doc, annot, bbox, ops, isHighlight ? 1.f : alpha, isHighlight ? "Darken" : nullptr);
+}
+
+// Checks whether an annotation's normal appearance stream uses a highlighter blend mode (/Darken or /Multiply)
+// to distinguish freehand highlighter Ink annotations from regular opaque Ink pens.
+bool annotIsHighlighterBlend(fz_context *ctx, pdf_annot *annot) {
+    if (!annot || !annot->obj) return false;
+    pdf_obj *apDict = pdf_dict_get(ctx, annot->obj, PDF_NAME_AP);
+    if (!apDict || !pdf_is_dict(ctx, apDict)) return false;
+    pdf_obj *apN = pdf_dict_get(ctx, apDict, PDF_NAME_N);
+    if (!apN || !pdf_is_dict(ctx, apN)) return false;
+    pdf_obj *res = pdf_dict_get(ctx, apN, PDF_NAME_Resources);
+    if (!res || !pdf_is_dict(ctx, res)) return false;
+    pdf_obj *gsDict = pdf_dict_gets(ctx, res, "ExtGState");
+    if (!gsDict || !pdf_is_dict(ctx, gsDict)) return false;
+    int len = pdf_dict_len(ctx, gsDict);
+    for (int i = 0; i < len; ++i) {
+        pdf_obj *gs = pdf_dict_get_val(ctx, gsDict, i);
+        if (!gs || !pdf_is_dict(ctx, gs)) continue;
+        pdf_obj *bm = pdf_dict_gets(ctx, gs, "BM");
+        if (bm && pdf_is_name(ctx, bm)) {
+            const char *name = pdf_to_name(ctx, bm);
+            if (name && (strcmp(name, "Darken") == 0 || strcmp(name, "Multiply") == 0)) return true;
+        }
+    }
+    return false;
 }
 
 void buildInkAppearance(
@@ -261,7 +290,8 @@ void buildInkAppearance(
     const std::vector<std::vector<fz_point>> &pdfPaths,
     const float color[3],
     float alpha,
-    float thickness
+    float thickness,
+    bool isHighlighter = false
 ) {
     if (pdfPaths.empty()) return;
     fz_rect bbox = fz_empty_rect;
@@ -304,7 +334,7 @@ void buildInkAppearance(
         ops += "S\n";
     }
     ops += "Q\n";
-    setApStream(ctx, doc, annot, bbox, ops, alpha, false);
+    setApStream(ctx, doc, annot, bbox, ops, isHighlighter ? 1.f : alpha, isHighlighter ? "Darken" : nullptr);
 }
 
 void buildStickyNoteAppearance(
@@ -335,7 +365,7 @@ void buildStickyNoteAppearance(
     appendFloat(ops, x + w * 0.28f); ops += " "; appendFloat(ops, y + h * 0.44f); ops += " m ";
     appendFloat(ops, x + w * 0.62f); ops += " "; appendFloat(ops, y + h * 0.44f); ops += " l S\n";
     ops += "Q\n";
-    setApStream(ctx, doc, annot, bbox, ops, alpha, false);
+    setApStream(ctx, doc, annot, bbox, ops, alpha, nullptr);
 }
 
 // Loads entire file bytes for embedding into PDF /FontFile2.
@@ -594,7 +624,7 @@ void buildFreeTextAppearance(
                 curY -= lineH;
             }
             ops += "ET Q\n";
-            setApStream(ctx, doc, annot, box, ops, alpha, false, fontRef);
+            setApStream(ctx, doc, annot, box, ops, alpha, nullptr, fontRef);
             pdf_drop_obj(ctx, fontRef);
             return;
         }
@@ -621,6 +651,9 @@ pdf_annot *findAnnotByObjNum(fz_context *ctx, pdf_page *page, int objNum) {
 void serializeAnnot(fz_context *ctx, pdf_document *doc, pdf_page *page, int pageIndex, pdf_annot *a, CmdResponse &response) {
     int type = fromFzAnnotType(pdf_annot_type(ctx, a));
     if (type == 0) return;
+    if (type == ANNOT_TYPE_INK && annotIsHighlighterBlend(ctx, a)) {
+        type = ANNOT_TYPE_INK_HIGHLIGHT;
+    }
 
     fz_rect bounds = fz_empty_rect;
     fz_bound_page(ctx, reinterpret_cast<fz_page *>(page), &bounds);
@@ -904,7 +937,8 @@ void MuPdfBridge::processAddAnnot(CmdRequest &request, CmdResponse &response) {
         if (!annot) fz_throw(ctx, FZ_ERROR_GENERIC, "pdf_create_annot failed");
 
         setAnnotColor(ctx, pdf, annot->obj, color);
-        pdf_dict_put_drop(ctx, annot->obj, PDF_NAME_CA, pdf_new_real(ctx, pdf, std::clamp(opacity, 0.05f, 1.f)));
+        float effectiveOpacity = (type == ANNOT_TYPE_INK_HIGHLIGHT || type == ANNOT_TYPE_HIGHLIGHT) ? 1.f : std::clamp(opacity, 0.05f, 1.f);
+        pdf_dict_put_drop(ctx, annot->obj, PDF_NAME_CA, pdf_new_real(ctx, pdf, effectiveOpacity));
         putPdfUtf8String(ctx, pdf, annot->obj, "T", author);
         std::string date = nowPdfDate();
         pdf_dict_puts_drop(ctx, annot->obj, "M", pdf_new_string(ctx, pdf, date.c_str(), static_cast<int>(date.size())));
@@ -945,7 +979,8 @@ void MuPdfBridge::processAddAnnot(CmdRequest &request, CmdResponse &response) {
             pdf_set_text_annot_position(ctx, pdf, annot, pt);
             pdf_dict_puts_drop(ctx, annot->obj, "Name", pdf_new_name(ctx, pdf, "Note"));
             buildStickyNoteAppearance(ctx, pdf, annot, color, std::clamp(opacity, 0.1f, 1.f));
-        } else if (type == ANNOT_TYPE_INK) {
+        } else if (type == ANNOT_TYPE_INK || type == ANNOT_TYPE_INK_HIGHLIGHT) {
+            bool isInkHighlight = (type == ANNOT_TYPE_INK_HIGHLIGHT);
             std::vector<fz_point> flatPagePts;
             std::vector<int> counts;
             std::vector<std::vector<fz_point>> pdfPaths;
@@ -971,8 +1006,9 @@ void MuPdfBridge::processAddAnnot(CmdRequest &request, CmdResponse &response) {
                 }
             }
             if (!counts.empty()) {
+                float inkAlpha = isInkHighlight ? 1.f : std::clamp(opacity, 0.1f, 1.f);
                 pdf_set_ink_annot_list(ctx, pdf, annot, flatPagePts.data(), counts.data(), static_cast<int>(counts.size()), color, std::max(0.5f, borderWidth));
-                buildInkAppearance(ctx, pdf, page, annot, pdfPaths, color, std::clamp(opacity, 0.1f, 1.f), std::max(0.5f, borderWidth));
+                buildInkAppearance(ctx, pdf, page, annot, pdfPaths, color, inkAlpha, std::max(0.5f, borderWidth), isInkHighlight);
             }
         } else if (type == ANNOT_TYPE_FREETEXT) {
             fz_point pt0 = pageToPdf(page, normToPage(bounds, rectArr[0], rectArr[1]));
@@ -1032,13 +1068,14 @@ void MuPdfBridge::processUpdateAnnot(CmdRequest &request, CmdResponse &response)
         if (!annot) fz_throw(ctx, FZ_ERROR_GENERIC, "annot not found");
 
         pdf_xref_ensure_incremental_object(ctx, pdf, static_cast<int>(objNum));
+        int type = fromFzAnnotType(pdf_annot_type(ctx, annot));
+        bool isInkHighlightUpdate = (type == ANNOT_TYPE_INK) && annotIsHighlighterBlend(ctx, annot);
         setAnnotColor(ctx, pdf, annot->obj, color);
-        pdf_dict_put_drop(ctx, annot->obj, PDF_NAME_CA, pdf_new_real(ctx, pdf, std::clamp(opacity, 0.05f, 1.f)));
+        float effectiveOpacity = (isInkHighlightUpdate || type == ANNOT_TYPE_HIGHLIGHT) ? 1.f : std::clamp(opacity, 0.05f, 1.f);
+        pdf_dict_put_drop(ctx, annot->obj, PDF_NAME_CA, pdf_new_real(ctx, pdf, effectiveOpacity));
         putPdfUtf8String(ctx, pdf, annot->obj, "Contents", contents);
         std::string date = nowPdfDate();
         pdf_dict_puts_drop(ctx, annot->obj, "M", pdf_new_string(ctx, pdf, date.c_str(), static_cast<int>(date.size())));
-
-        int type = fromFzAnnotType(pdf_annot_type(ctx, annot));
         if (type == ANNOT_TYPE_HIGHLIGHT || type == ANNOT_TYPE_UNDERLINE || type == ANNOT_TYPE_STRIKEOUT) {
             pdf_obj *qpObj = pdf_dict_get(ctx, annot->obj, PDF_NAME_QuadPoints);
             std::vector<fz_point> pdfQuads;
@@ -1057,6 +1094,7 @@ void MuPdfBridge::processUpdateAnnot(CmdRequest &request, CmdResponse &response)
         } else if (type == ANNOT_TYPE_FREETEXT) {
             buildFreeTextAppearance(ctx, pdf, page, annot, annot->rect, contents, annotationFontPath, fontSize, color, std::clamp(opacity, 0.1f, 1.f));
         } else if (type == ANNOT_TYPE_INK) {
+            bool isInkHighlight = annotIsHighlighterBlend(ctx, annot);
             pdf_obj *inkObj = pdf_dict_get(ctx, annot->obj, PDF_NAME_InkList);
             float bw = 2.f;
             pdf_obj *bsObj = pdf_dict_get(ctx, annot->obj, PDF_NAME_BS);
@@ -1080,7 +1118,11 @@ void MuPdfBridge::processUpdateAnnot(CmdRequest &request, CmdResponse &response)
                     if (!stroke.empty()) pdfPaths.push_back(std::move(stroke));
                 }
             }
-            buildInkAppearance(ctx, pdf, page, annot, pdfPaths, color, std::clamp(opacity, 0.1f, 1.f), std::max(0.5f, bw));
+            float inkAlpha = isInkHighlight ? 1.f : std::clamp(opacity, 0.1f, 1.f);
+            if (isInkHighlight) {
+                pdf_dict_put_drop(ctx, annot->obj, PDF_NAME_CA, pdf_new_real(ctx, pdf, 1.f));
+            }
+            buildInkAppearance(ctx, pdf, page, annot, pdfPaths, color, inkAlpha, std::max(0.5f, bw), isInkHighlight);
         }
 
         pdf->dirty = 1;

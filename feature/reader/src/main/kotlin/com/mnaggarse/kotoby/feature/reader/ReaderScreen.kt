@@ -64,6 +64,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -143,6 +145,7 @@ fun ReaderScreen(
     var showSearchSheet by rememberSaveable { mutableStateOf(false) }
     var annotateBarExpanded by rememberSaveable { mutableStateOf(false) }
     var colorMenuExpanded by remember { mutableStateOf(false) }
+    var strokeSizeMenuExpanded by remember { mutableStateOf(false) }
 
     var pendingNotePlacement by remember { mutableStateOf<Pair<Int, NormalizedPoint>?>(null) }
     var pendingFreeTextPlacement by remember { mutableStateOf<Pair<Int, NormalizedPoint>?>(null) }
@@ -620,6 +623,9 @@ fun ReaderScreen(
                             ToolToggle(state.activeTool == AnnotTool.INK, KotobyIcons.DrawInk, R.string.rdr_tool_ink) {
                                 viewModel.setActiveTool(if (state.activeTool == AnnotTool.INK) AnnotTool.NONE else AnnotTool.INK)
                             }
+                            ToolToggle(state.activeTool == AnnotTool.INK_HIGHLIGHT, KotobyIcons.HighlighterPen, R.string.rdr_tool_ink_highlight) {
+                                viewModel.setActiveTool(if (state.activeTool == AnnotTool.INK_HIGHLIGHT) AnnotTool.NONE else AnnotTool.INK_HIGHLIGHT)
+                            }
                             ToolToggle(state.activeTool == AnnotTool.STICKY_NOTE, KotobyIcons.StickyNote, R.string.rdr_tool_note) {
                                 viewModel.setActiveTool(if (state.activeTool == AnnotTool.STICKY_NOTE) AnnotTool.NONE else AnnotTool.STICKY_NOTE)
                             }
@@ -628,6 +634,79 @@ fun ReaderScreen(
                             }
                             ToolToggle(state.activeTool == AnnotTool.ERASER, KotobyIcons.Eraser, R.string.rdr_tool_eraser) {
                                 viewModel.setActiveTool(if (state.activeTool == AnnotTool.ERASER) AnnotTool.NONE else AnnotTool.ERASER)
+                            }
+                            // Stroke size picker button when Ink or freehand Highlighter pen is active
+                            if (state.activeTool == AnnotTool.INK || state.activeTool == AnnotTool.INK_HIGHLIGHT) {
+                                val isFreehandHighlighter = state.activeTool == AnnotTool.INK_HIGHLIGHT
+                                val activeSize = if (isFreehandHighlighter) state.inkHighlightWidth else state.inkStrokeWidth
+                                val sizeRange = if (isFreehandHighlighter) 4f..36f else 1f..10f
+                                val dotDp = (activeSize / sizeRange.endInclusive * 18f).coerceIn(4f, 18f).dp
+                                Box {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                        modifier = Modifier
+                                            .height(36.dp)
+                                            .clickable { strokeSizeMenuExpanded = true },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(dotDp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(state.selectedColorRgb or 0xFF000000.toInt())),
+                                            )
+                                            Text(
+                                                text = "${activeSize.roundToInt()}",
+                                                style = MaterialTheme.typography.labelSmallEmphasized,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = strokeSizeMenuExpanded,
+                                        onDismissRequest = { strokeSizeMenuExpanded = false },
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .width(220.dp)
+                                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.rdr_stroke_width),
+                                                    style = MaterialTheme.typography.labelMediumEmphasized,
+                                                )
+                                                Text(
+                                                    text = "${activeSize.roundToInt()} pt",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            val sizeSliderState = remember(isFreehandHighlighter) {
+                                                SliderState(value = activeSize, trackRange = sizeRange)
+                                            }
+                                            Slider(
+                                                state = sizeSliderState,
+                                                onValueChange = { v ->
+                                                    sizeSliderState.value = v
+                                                    if (isFreehandHighlighter) viewModel.setInkHighlightWidth(v)
+                                                    else viewModel.setInkStrokeWidth(v)
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             // Color picker button next to annotation tools
                             Box {
@@ -824,7 +903,7 @@ fun ReaderScreen(
         AnnotationEditorDialog(
             title = stringResource(R.string.rdr_freetext_dialog_title),
             initialText = "",
-            initialColorRgb = if (state.selectedColorRgb == 0xFDE047) 0x1E293B else state.selectedColorRgb,
+            initialColorRgb = if (state.selectedColorRgb == 0xFEF08A) 0x1E293B else state.selectedColorRgb,
             onSave = { text, rgb ->
                 if (text.isNotBlank()) {
                     viewModel.createAnnotation(
@@ -899,7 +978,11 @@ private fun ReaderPageItem(
             placeholderBgColor = placeholderColor,
             activeTool = state.activeTool,
             selectedColorRgb = state.selectedColorRgb,
-            inkStrokeWidth = state.inkStrokeWidth,
+            inkStrokeWidth = if (state.activeTool == AnnotTool.INK_HIGHLIGHT) {
+                state.inkHighlightWidth
+            } else {
+                state.inkStrokeWidth
+            },
             annotations = state.annotationsByPage[pageIndex].orEmpty(),
             renderBitmap = viewModel::renderPageBitmap,
             loadHitboxes = viewModel::getPageTextHitboxes,
@@ -919,11 +1002,13 @@ private fun ReaderPageItem(
             },
             onTextSelected = onTextSelected,
             onCommitInk = { page, pts, bounds ->
+                val isFreehandHighlighter = state.activeTool == AnnotTool.INK_HIGHLIGHT
                 viewModel.createAnnotation(
                     pageIndex = page,
-                    type = AnnotationType.INK,
+                    type = if (isFreehandHighlighter) AnnotationType.INK_HIGHLIGHT else AnnotationType.INK,
                     rect = bounds,
                     inkStrokes = listOf(pts),
+                    borderWidth = if (isFreehandHighlighter) state.inkHighlightWidth else state.inkStrokeWidth,
                 )
             },
         )
@@ -952,17 +1037,7 @@ private fun SaveStatusCaption(
     onSaveCopy: () -> Unit,
 ) {
     when (status) {
-        SaveStatus.Idle -> Unit
-        SaveStatus.Saving -> Text(
-            text = stringResource(R.string.rdr_saving),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        is SaveStatus.Saved -> Text(
-            text = stringResource(R.string.rdr_saved),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.tertiary,
-        )
+        SaveStatus.Idle, SaveStatus.Saving, is SaveStatus.Saved -> Unit
         SaveStatus.ReadOnlyNeedsCopy -> TextButton(
             onClick = onSaveCopy,
             contentPadding = PaddingValues(0.dp),
@@ -1087,10 +1162,10 @@ private fun VerticalPageScrubberHandle(
             val latestMaxTravelPx by rememberUpdatedState(maxTravelPx)
             val thumbOffsetY = (displayedFraction * maxTravelPx).roundToInt()
 
-            // Handle thumb + adjacent live page bubble
+            // Handle thumb + adjacent page indicator (X / Y) always shown with the handle
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
                 modifier = Modifier.offset { IntOffset(x = 0, y = thumbOffsetY) },
             ) {
                 Box(
@@ -1155,25 +1230,41 @@ private fun VerticalPageScrubberHandle(
                     }
                 }
 
-                AnimatedVisibility(
-                    visible = isDragging,
-                    enter = fadeIn(motion.fastEffectsSpec()),
-                    exit = fadeOut(motion.fastEffectsSpec()),
+                val badgeContainerColor by animateColorAsState(
+                    targetValue = if (isDragging) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    },
+                    animationSpec = motion.fastEffectsSpec(),
+                    label = "badgeContainerColor",
+                )
+                val badgeContentColor by animateColorAsState(
+                    targetValue = if (isDragging) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    animationSpec = motion.fastEffectsSpec(),
+                    label = "badgeContentColor",
+                )
+                Surface(
+                    color = badgeContainerColor,
+                    contentColor = badgeContentColor,
+                    shape = RoundedCornerShape(50),
+                    shadowElevation = if (isDragging) 4.dp else 2.dp,
+                    border = if (isDragging) null else androidx.compose.foundation.BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                    ),
                 ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        shape = RoundedCornerShape(50),
-                        shadowElevation = 4.dp,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.rdr_page_indicator, currentPage + 1, pageCount),
-                            style = MaterialTheme.typography.titleSmallEmphasized,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
-                    }
+                    Text(
+                        text = stringResource(R.string.rdr_page_indicator, currentPage + 1, pageCount),
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
                 }
             }
         }

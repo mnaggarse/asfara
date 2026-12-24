@@ -309,6 +309,16 @@ object KotobyIcons {
         }
     }
 
+    val HighlighterPen: ImageVector by lazy {
+        vec("HighlighterPen") {
+            stroked(2f) {
+                moveTo(9f, 11f); lineTo(14f, 16f); lineTo(20f, 10f); lineTo(15f, 5f); close()
+                moveTo(9f, 11f); lineTo(5f, 17f); lineTo(8f, 20f); lineTo(14f, 16f)
+                moveTo(3f, 21f); lineTo(12f, 21f)
+            }
+        }
+    }
+
     val StickyNote: ImageVector by lazy {
         vec("StickyNote") {
             stroked(1.9f) {

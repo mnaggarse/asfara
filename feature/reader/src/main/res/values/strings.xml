@@ -25,6 +25,7 @@
     <string name="rdr_tool_underline">Underline</string>
     <string name="rdr_tool_strikeout">Strikeout</string>
     <string name="rdr_tool_ink">Draw</string>
+    <string name="rdr_tool_ink_highlight">Highlighter pen</string>
     <string name="rdr_tool_note">Note</string>
     <string name="rdr_tool_freetext">Text</string>
     <string name="rdr_tool_eraser">Eraser</string>

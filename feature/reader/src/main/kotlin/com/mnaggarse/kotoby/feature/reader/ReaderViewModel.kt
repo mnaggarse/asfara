@@ -84,8 +84,9 @@ data class ReaderUiState(
     val reflowFontSizeSp: Float = 18f,
     val reflowParagraphs: List<ReflowParagraph> = emptyList(),
     val activeTool: AnnotTool = AnnotTool.NONE,
-    val selectedColorRgb: Int = 0xFDE047,
+    val selectedColorRgb: Int = 0xFEF08A,
     val inkStrokeWidth: Float = 2.8f,
+    val inkHighlightWidth: Float = 14f,
     val freeTextFontSize: Float = 15f,
     val annotationsByPage: Map<Int, List<PdfAnnotation>> = emptyMap(),
     val allAnnotations: List<PdfAnnotation> = emptyList(),
@@ -429,8 +430,9 @@ class ReaderViewModel @Inject constructor(
                 activeTool = tool,
                 // Pick sensible default ink/highlight color when switching tools.
                 selectedColorRgb = when (tool) {
-                    AnnotTool.INK -> if (it.selectedColorRgb == 0xFDE047) 0xEF4444 else it.selectedColorRgb
-                    AnnotTool.FREE_TEXT -> if (it.selectedColorRgb == 0xFDE047) 0x1E293B else it.selectedColorRgb
+                    AnnotTool.INK -> if (it.selectedColorRgb == 0xFEF08A) 0xEF4444 else it.selectedColorRgb
+                    AnnotTool.INK_HIGHLIGHT -> if (it.selectedColorRgb == 0x1E293B) 0xFEF08A else it.selectedColorRgb
+                    AnnotTool.FREE_TEXT -> if (it.selectedColorRgb == 0xFEF08A) 0x1E293B else it.selectedColorRgb
                     else -> it.selectedColorRgb
                 },
             )
@@ -443,6 +445,10 @@ class ReaderViewModel @Inject constructor(
 
     fun setInkStrokeWidth(width: Float) {
         _uiState.update { it.copy(inkStrokeWidth = width.coerceIn(1f, 10f)) }
+    }
+
+    fun setInkHighlightWidth(width: Float) {
+        _uiState.update { it.copy(inkHighlightWidth = width.coerceIn(4f, 36f)) }
     }
 
     fun toggleBookmarkCurrentPage() {
@@ -480,6 +486,11 @@ class ReaderViewModel @Inject constructor(
         quadRects: List<NormalizedRect> = emptyList(),
         inkStrokes: List<List<NormalizedPoint>> = emptyList(),
         colorRgb: Int = _uiState.value.selectedColorRgb,
+        borderWidth: Float = if (type == AnnotationType.INK_HIGHLIGHT) {
+            _uiState.value.inkHighlightWidth
+        } else {
+            _uiState.value.inkStrokeWidth
+        },
     ) {
         val s = session ?: return
         val req = AnnotCreateRequest(
@@ -487,7 +498,7 @@ class ReaderViewModel @Inject constructor(
             type = type,
             rect = rect,
             colorRgb = colorRgb,
-            borderWidth = _uiState.value.inkStrokeWidth,
+            borderWidth = borderWidth,
             fontSize = _uiState.value.freeTextFontSize,
             contents = contents,
             quadRects = quadRects,

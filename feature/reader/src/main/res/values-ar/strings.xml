@@ -25,6 +25,7 @@
     <string name="rdr_tool_underline">تسطير</string>
     <string name="rdr_tool_strikeout">شطب</string>
     <string name="rdr_tool_ink">رسم</string>
+    <string name="rdr_tool_ink_highlight">قلم تظليل حر</string>
     <string name="rdr_tool_note">ملاحظة</string>
     <string name="rdr_tool_freetext">نص حر</string>
     <string name="rdr_tool_eraser">ممحاة</string>
