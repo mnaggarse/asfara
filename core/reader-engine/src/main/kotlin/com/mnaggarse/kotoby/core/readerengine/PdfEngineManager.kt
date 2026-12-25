@@ -173,6 +173,39 @@ class PdfEngineManager @Inject constructor(
         }
     }
 
+    /**
+     * Writes an updated cover JPEG to a new versioned filename so Compose thumbnail loaders
+     * immediately pick up the fresh image, and cleans up the previous cover file if inside [coversDir].
+     */
+    suspend fun saveCoverBitmap(
+        uri: Uri,
+        bitmap: Bitmap,
+        oldCoverPath: String?,
+    ): String? = withContext(Dispatchers.IO) {
+        val hash = sha256Short(uri.toString())
+        val newFile = File(coversDir, "cover_${hash}_${System.currentTimeMillis()}.jpg")
+        try {
+            FileOutputStream(newFile).use { os ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 84, os)
+            }
+            if (!oldCoverPath.isNullOrBlank()) {
+                runCatching {
+                    val oldFile = File(oldCoverPath)
+                    if (oldFile.exists() &&
+                        oldFile.canonicalPath != newFile.canonicalPath &&
+                        oldFile.parentFile?.canonicalPath == coversDir.canonicalPath
+                    ) {
+                        oldFile.delete()
+                    }
+                }
+            }
+            newFile.absolutePath
+        } catch (_: Throwable) {
+            runCatching { newFile.delete() }
+            null
+        }
+    }
+
     fun getCacheSizeBytes(): Long = dirSize(sessionsDir) + dirSize(ipcDir) + dirSize(coversDir)
 
     suspend fun clearTemporaryCache(): Long = withContext(Dispatchers.IO) {

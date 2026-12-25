@@ -268,6 +268,74 @@ class PdfDocumentSession internal constructor(
         }
     }
 
+    /**
+     * Renders an uncropped page-0 thumbnail in standard Day colors (independent of twilight/night mode)
+     * so library covers reflect saved or in-session edits on page 0 without distorting colors.
+     */
+    suspend fun renderCoverBitmap(targetWidthPx: Int = 360): Bitmap? = mutex.withLock {
+        if (pageCountInternal <= 0) return@withLock null
+        withContext(Dispatchers.IO) {
+            val p = ensureProcess()
+            val needsThemeSwap = activeTheme.colorMode.twilightEnabled || activeTheme.invertImages
+            if (needsThemeSwap) {
+                sendThemeConfigLocked(p, ReaderThemeConfig())
+                if (loadedPages.remove(0)) {
+                    runCatching { p.sendCommand(StProtocol.CMD_REQ_PAGE_FREE, listOf(StProtocol.DataItem.IntItem(0))) }
+                }
+            }
+            try {
+                val dims = dimsCache[0] ?: run {
+                    val info = p.sendCommand(
+                        StProtocol.CMD_REQ_PAGE_INFO,
+                        listOf(StProtocol.DataItem.IntItem(0)),
+                    )
+                    val arr = info.items.firstOrNull()?.asFloatArray()
+                    val d = if (arr != null && arr.size >= 2 && arr[0] > 0f && arr[1] > 0f) {
+                        PageDimensions(arr[0], arr[1])
+                    } else {
+                        PageDimensions(595f, 842f)
+                    }
+                    dimsCache[0] = d
+                    d
+                }
+                if (0 !in loadedPages) {
+                    val loadRes = p.sendCommand(
+                        StProtocol.CMD_REQ_PAGE,
+                        listOf(StProtocol.DataItem.IntItem(0), StProtocol.DataItem.IntItem(0)),
+                    )
+                    if (loadRes.result != StProtocol.RES_OK) return@withContext null
+                    loadedPages.add(0)
+                }
+                val w = targetWidthPx.coerceIn(120, 640)
+                val h = (w * (dims.heightPt / dims.widthPt)).toInt().coerceIn(120, 960)
+                val matrix = floatArrayOf(w / dims.widthPt, 0f, 0f, h / dims.heightPt, 0f, 0f)
+                val res = p.sendCommand(
+                    StProtocol.CMD_REQ_PAGE_RENDER,
+                    listOf(
+                        StProtocol.DataItem.IntItem(0),
+                        StProtocol.DataItem.IntItem(w),
+                        StProtocol.DataItem.IntItem(h),
+                        StProtocol.DataItem.floatArray(matrix),
+                        StProtocol.DataItem.IntItem(0),
+                    ),
+                )
+                if (res.result != StProtocol.RES_OK) return@withContext null
+                val bytes = (res.items.firstOrNull() as? StProtocol.DataItem.BytesItem)?.bytes ?: return@withContext null
+                if (bytes.size != w * h * 4) return@withContext null
+                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                    copyPixelsFromBuffer(ByteBuffer.wrap(bytes))
+                }
+            } finally {
+                if (needsThemeSwap) {
+                    if (loadedPages.remove(0)) {
+                        runCatching { p.sendCommand(StProtocol.CMD_REQ_PAGE_FREE, listOf(StProtocol.DataItem.IntItem(0))) }
+                    }
+                    sendThemeConfigLocked(p, activeTheme)
+                }
+            }
+        }
+    }
+
     suspend fun computeSmartCrop(pageIndex: Int): NormalizedRect? = mutex.withLock {
         withContext(Dispatchers.IO) {
             val p = ensureProcess()

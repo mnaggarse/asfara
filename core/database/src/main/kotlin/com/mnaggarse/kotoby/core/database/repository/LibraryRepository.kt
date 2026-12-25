@@ -47,6 +47,7 @@ interface LibraryRepository {
         fileSizeBytes: Long,
     ): Long
     suspend fun updateProgress(bookId: Long, pageIndex: Int)
+    suspend fun updateCoverPath(bookId: Long, coverPath: String?)
     suspend fun toggleFavorite(bookId: Long, favorite: Boolean)
     suspend fun renameBook(bookId: Long, newTitle: String)
     suspend fun updatePagingPrefs(bookId: Long, scrollMode: PageScrollMode?, direction: ReadingDirection?)
@@ -123,6 +124,10 @@ class RoomLibraryRepository @Inject constructor(
 
     override suspend fun updateProgress(bookId: Long, pageIndex: Int) {
         bookDao.updateProgress(bookId, pageIndex.coerceAtLeast(0), System.currentTimeMillis())
+    }
+
+    override suspend fun updateCoverPath(bookId: Long, coverPath: String?) {
+        bookDao.updateCoverPath(bookId, coverPath)
     }
 
     override suspend fun toggleFavorite(bookId: Long, favorite: Boolean) {

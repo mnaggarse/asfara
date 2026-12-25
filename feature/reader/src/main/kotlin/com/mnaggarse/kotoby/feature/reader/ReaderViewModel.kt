@@ -141,6 +141,7 @@ class ReaderViewModel @Inject constructor(
     private var autoSaveJob: Job? = null
     private var searchJob: Job? = null
     private var prefetchJob: Job? = null
+    private var coverRefreshJob: Job? = null
     private var hasUnsavedChanges = false
 
     private val fullPageRect = NormalizedRect(0f, 0f, 1f, 1f)
@@ -282,6 +283,27 @@ class ReaderViewModel @Inject constructor(
                     supportsTextExtraction = hasText,
                     reflowEnabled = if (hasText) it.reflowEnabled else false,
                 )
+            }
+            refreshBookCover()
+        }
+    }
+
+    private fun refreshBookCover() {
+        val s = session ?: return
+        val book = _uiState.value.book ?: return
+        coverRefreshJob?.cancel()
+        coverRefreshJob = viewModelScope.launch {
+            val bmp = runCatching { s.renderCoverBitmap() }.getOrNull() ?: return@launch
+            try {
+                val uri = Uri.parse(book.uri)
+                val currentPath = _uiState.value.book?.coverPath ?: book.coverPath
+                val newPath = pdfEngineManager.saveCoverBitmap(uri, bmp, currentPath) ?: return@launch
+                libraryRepository.updateCoverPath(bookId, newPath)
+                _uiState.update { st ->
+                    st.copy(book = st.book?.copy(coverPath = newPath))
+                }
+            } finally {
+                if (!bmp.isRecycled) bmp.recycle()
             }
         }
     }
@@ -674,6 +696,9 @@ class ReaderViewModel @Inject constructor(
                 canRedo = redoStack.isNotEmpty(),
             )
         }
+        if (pageIndex == 0) {
+            refreshBookCover()
+        }
     }
 
     private fun scheduleAutoSave() {
@@ -733,6 +758,7 @@ class ReaderViewModel @Inject constructor(
     override fun onCleared() {
         autoSaveJob?.cancel()
         prefetchJob?.cancel()
+        coverRefreshJob?.cancel()
         bitmapCache.evictAll()
         session?.close()
         session = null

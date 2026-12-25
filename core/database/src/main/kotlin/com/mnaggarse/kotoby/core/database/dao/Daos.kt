@@ -40,6 +40,9 @@ interface BookDao {
     @Query("UPDATE books SET pageCount = :pageCount, title = :title, author = :author, coverPath = :coverPath WHERE id = :bookId")
     suspend fun updateMetadata(bookId: Long, pageCount: Int, title: String, author: String, coverPath: String?)
 
+    @Query("UPDATE books SET coverPath = :coverPath WHERE id = :bookId")
+    suspend fun updateCoverPath(bookId: Long, coverPath: String?)
+
     @Query("UPDATE books SET isFavorite = :favorite WHERE id = :bookId")
     suspend fun updateFavorite(bookId: Long, favorite: Boolean)
 
