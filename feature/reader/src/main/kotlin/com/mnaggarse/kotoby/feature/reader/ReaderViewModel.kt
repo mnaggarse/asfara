@@ -83,6 +83,7 @@ data class ReaderUiState(
     val reflowEnabled: Boolean = false,
     val reflowFontSizeSp: Float = 18f,
     val reflowParagraphs: List<ReflowParagraph> = emptyList(),
+    val supportsTextExtraction: Boolean = false,
     val activeTool: AnnotTool = AnnotTool.NONE,
     val selectedColorRgb: Int = 0xFEF08A,
     val inkStrokeWidth: Float = 2.8f,
@@ -275,6 +276,13 @@ class ReaderViewModel @Inject constructor(
                     annotationsByPage = annots.groupBy { a -> a.pageIndex },
                 )
             }
+            val hasText = runCatching { s.hasExtractableText(_uiState.value.currentPage) }.getOrDefault(false)
+            _uiState.update {
+                it.copy(
+                    supportsTextExtraction = hasText,
+                    reflowEnabled = if (hasText) it.reflowEnabled else false,
+                )
+            }
         }
     }
 
@@ -316,7 +324,11 @@ class ReaderViewModel @Inject constructor(
 
     suspend fun getPageTextHitboxes(pageIndex: Int): List<TextHitbox> {
         val s = session ?: return emptyList()
-        return runCatching { s.getPageTextHitboxes(pageIndex) }.getOrDefault(emptyList())
+        val boxes = runCatching { s.getPageTextHitboxes(pageIndex) }.getOrDefault(emptyList())
+        if (!_uiState.value.supportsTextExtraction && boxes.any { box -> box.text.any { ch -> !ch.isWhitespace() } }) {
+            _uiState.update { it.copy(supportsTextExtraction = true) }
+        }
+        return boxes
     }
 
     fun onPageChanged(pageIndex: Int) {
@@ -407,6 +419,7 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun toggleReflow() {
+        if (!_uiState.value.supportsTextExtraction) return
         val enable = !_uiState.value.reflowEnabled
         _uiState.update { it.copy(reflowEnabled = enable) }
         if (enable) {

@@ -14,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -36,14 +37,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -63,6 +68,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
@@ -92,19 +98,26 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -155,14 +168,67 @@ fun ReaderScreen(
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffsetX by remember { mutableFloatStateOf(0f) }
     var panOffsetY by remember { mutableFloatStateOf(0f) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var topBarHeightPx by remember { mutableIntStateOf(0) }
+    var bottomBarHeightPx by remember { mutableIntStateOf(0) }
     var isHandleDragging by remember { mutableStateOf(false) }
     var handlePreviewPage by remember { mutableIntStateOf(0) }
     var scrubScrollCallback by remember { mutableStateOf<((Int) -> Unit)?>(null) }
+
+    val density = LocalDensity.current
+    val view = LocalView.current
+    val topBarVisible = state.barsVisible && !state.isLoading && !state.needsPassword
+    val bottomBarVisible = (state.barsVisible || state.activeTool != AnnotTool.NONE) &&
+        !state.isLoading && !state.needsPassword && state.pageCount > 0
+    val showSystemStatusBar = state.barsVisible || state.isLoading || state.needsPassword || state.error != ReaderError.None
+
+    val statusBarInsetTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBarInsetBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val effectiveTopBarDp = if (topBarHeightPx > 0) {
+        with(density) { topBarHeightPx.toDp() }
+    } else {
+        statusBarInsetTop + 60.dp
+    }
+    val effectiveBottomBarDp = if (bottomBarHeightPx > 0) {
+        with(density) { bottomBarHeightPx.toDp() }
+    } else {
+        navBarInsetBottom + 68.dp
+    }
+    val contentTopPadding by animateDpAsState(
+        targetValue = if (topBarVisible) effectiveTopBarDp + 8.dp else 8.dp,
+        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+        label = "contentTopPadding",
+    )
+    val contentBottomPadding by animateDpAsState(
+        targetValue = if (bottomBarVisible) effectiveBottomBarDp + 8.dp else 8.dp,
+        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+        label = "contentBottomPadding",
+    )
 
     val saveCopyLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf"),
     ) { uri ->
         if (uri != null) viewModel.saveCopyTo(uri)
+    }
+
+    // Hide system status bar together with the reader top bar, restore when leaving.
+    LaunchedEffect(activity, view, showSystemStatusBar) {
+        val window = activity?.window ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (showSystemStatusBar) {
+            controller.show(WindowInsetsCompat.Type.statusBars())
+        } else {
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+        }
+    }
+
+    DisposableEffect(activity, view) {
+        onDispose {
+            activity?.window?.let { window ->
+                WindowCompat.getInsetsController(window, view).show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
     }
 
     // Keep screen on & brightness override
@@ -282,15 +348,19 @@ fun ReaderScreen(
                         },
                     )
                 } else {
+                    val latestContainerSize by rememberUpdatedState(containerSize)
                     val transformState = rememberTransformableState { zoomChange, panChange, _ ->
                         if (state.activeTool != AnnotTool.NONE && state.activeTool != AnnotTool.ERASER && zoomChange == 1f) {
                             return@rememberTransformableState
                         }
                         val nextScale = (zoomScale * zoomChange).coerceIn(1f, 4f)
                         zoomScale = nextScale
-                        if (nextScale > 1.02f) {
-                            panOffsetX += panChange.x
-                            panOffsetY += panChange.y
+                        if (nextScale > 1.01f) {
+                            val size = latestContainerSize
+                            val maxX = if (size.width > 0) (size.width * (nextScale - 1f)) / 2f else 0f
+                            val maxY = if (size.height > 0) (size.height * (nextScale - 1f)) / 2f else 0f
+                            panOffsetX = (panOffsetX + panChange.x).coerceIn(-maxX, maxX)
+                            panOffsetY = (panOffsetY + panChange.y).coerceIn(-maxY, maxY)
                         } else {
                             panOffsetX = 0f
                             panOffsetY = 0f
@@ -299,6 +369,7 @@ fun ReaderScreen(
 
                     val pageZoomModifier = Modifier
                         .fillMaxSize()
+                        .onSizeChanged { containerSize = it }
                         .transformable(
                             state = transformState,
                             enabled = state.activeTool == AnnotTool.NONE || zoomScale > 1.05f,
@@ -318,6 +389,8 @@ fun ReaderScreen(
                                         panOffsetY = 0f
                                     } else {
                                         zoomScale = 2.2f
+                                        panOffsetX = 0f
+                                        panOffsetY = 0f
                                     }
                                 },
                             )
@@ -360,7 +433,10 @@ fun ReaderScreen(
                             state = listState,
                             userScrollEnabled = zoomScale <= 1.05f && state.activeTool == AnnotTool.NONE && !isHandleDragging,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
-                            contentPadding = PaddingValues(vertical = 8.dp),
+                            contentPadding = PaddingValues(
+                                top = contentTopPadding,
+                                bottom = contentBottomPadding,
+                            ),
                             modifier = pageZoomModifier,
                         ) {
                             items(state.pageCount, key = { it }) { pageIdx ->
@@ -422,7 +498,9 @@ fun ReaderScreen(
                                 modifier = pageZoomModifier,
                             ) { pageIdx ->
                                 Box(
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(top = contentTopPadding, bottom = contentBottomPadding),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     ReaderPageItem(
@@ -442,9 +520,20 @@ fun ReaderScreen(
             }
         }
 
-        // Top Bar overlay
+        // Top Bar overlay (with flush reading progress bar attached to its bottom edge)
+        val rawReadingProgress = when {
+            state.pageCount <= 0 -> 0f
+            state.pageCount == 1 -> 1f
+            state.currentPage >= state.pageCount - 1 -> 1f
+            else -> ((state.currentPage + 1).toFloat() / state.pageCount.toFloat()).coerceIn(0f, 1f)
+        }
+        val animatedReadingProgress by animateFloatAsState(
+            targetValue = rawReadingProgress,
+            animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+            label = "readingProgress",
+        )
         AnimatedVisibility(
-            visible = state.barsVisible && !state.isLoading && !state.needsPassword,
+            visible = topBarVisible,
             enter = slideInVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) { -it } +
                 fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()),
             exit = slideOutVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) { -it } +
@@ -453,7 +542,11 @@ fun ReaderScreen(
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { size ->
+                        if (size.height > 0 && topBarVisible) topBarHeightPx = size.height
+                    },
             ) {
                 Column(modifier = Modifier.statusBarsPadding()) {
                     Row(
@@ -483,8 +576,10 @@ fun ReaderScreen(
                                 },
                             )
                         }
-                        IconButton(onClick = { showSearchSheet = true }, shapes = IconButtonDefaults.shapes()) {
-                            Icon(KotobyIcons.Search, contentDescription = stringResource(R.string.rdr_search))
+                        if (state.supportsTextExtraction) {
+                            IconButton(onClick = { showSearchSheet = true }, shapes = IconButtonDefaults.shapes()) {
+                                Icon(KotobyIcons.Search, contentDescription = stringResource(R.string.rdr_search))
+                            }
                         }
                         IconButton(onClick = viewModel::toggleBookmarkCurrentPage, shapes = IconButtonDefaults.shapes()) {
                             Icon(
@@ -497,6 +592,17 @@ fun ReaderScreen(
                             Icon(KotobyIcons.Toc, contentDescription = stringResource(R.string.rdr_toc))
                         }
                     }
+                    LinearProgressIndicator(
+                        progress = { animatedReadingProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        strokeCap = StrokeCap.Butt,
+                        gapSize = 0.dp,
+                        drawStopIndicator = {},
+                    )
                 }
             }
         }
@@ -581,8 +687,6 @@ fun ReaderScreen(
         }
 
         // Docked Bottom Bar (flush with bottom edge, edge-to-edge under system navigation bar)
-        val bottomBarVisible = (state.barsVisible || state.activeTool != AnnotTool.NONE) &&
-            !state.isLoading && !state.needsPassword && state.pageCount > 0
         AnimatedVisibility(
             visible = bottomBarVisible,
             enter = slideInVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) { it } +
@@ -591,7 +695,13 @@ fun ReaderScreen(
                 fadeOut(MaterialTheme.motionScheme.defaultEffectsSpec()),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { size ->
+                        if (size.height > 0 && bottomBarVisible) bottomBarHeightPx = size.height
+                    },
+            ) {
                 // Annotation tool strip docked right above the main bottom bar (single sleek row + color picker button)
                 AnimatedVisibility(visible = annotateBarExpanded || state.activeTool != AnnotTool.NONE) {
                     Surface(
@@ -772,16 +882,18 @@ fun ReaderScreen(
                     ) {
                         Icon(KotobyIcons.Palette, contentDescription = stringResource(R.string.rdr_colors_sheet_title))
                     }
-                    IconButton(
-                        onClick = viewModel::toggleReflow,
-                        shapes = IconButtonDefaults.shapes(),
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Icon(
-                            imageVector = KotobyIcons.Reflow,
-                            contentDescription = stringResource(R.string.rdr_reflow),
-                            tint = if (state.reflowEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        )
+                    if (state.supportsTextExtraction) {
+                        IconButton(
+                            onClick = viewModel::toggleReflow,
+                            shapes = IconButtonDefaults.shapes(),
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Icon(
+                                imageVector = KotobyIcons.Reflow,
+                                contentDescription = stringResource(R.string.rdr_reflow),
+                                tint = if (state.reflowEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                     }
                     IconButton(
                         onClick = viewModel::undo,
@@ -1162,10 +1274,9 @@ private fun VerticalPageScrubberHandle(
             val latestMaxTravelPx by rememberUpdatedState(maxTravelPx)
             val thumbOffsetY = (displayedFraction * maxTravelPx).roundToInt()
 
-            // Handle thumb + adjacent page indicator (X / Y) always shown with the handle
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(0.dp),
+            // Handle thumb + adjacent opaque page indicator (X / Y) placed 6dp from the visible handle
+            Box(
+                contentAlignment = Alignment.CenterStart,
                 modifier = Modifier.offset { IntOffset(x = 0, y = thumbOffsetY) },
             ) {
                 Box(
@@ -1257,6 +1368,7 @@ private fun VerticalPageScrubberHandle(
                         width = 1.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
                     ),
+                    modifier = Modifier.padding(start = thumbWidth + 6.dp),
                 ) {
                     Text(
                         text = stringResource(R.string.rdr_page_indicator, currentPage + 1, pageCount),

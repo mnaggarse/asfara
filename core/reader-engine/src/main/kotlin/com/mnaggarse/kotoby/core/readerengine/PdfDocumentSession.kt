@@ -352,6 +352,29 @@ class PdfDocumentSession internal constructor(
         }
     }
 
+    /**
+     * Checks whether the PDF exposes selectable/extractable text without scanning the whole file.
+     * Samples the active page, leading pages (skipping image-only covers), and the midpoint page.
+     */
+    suspend fun hasExtractableText(preferredPage: Int = 0): Boolean = mutex.withLock {
+        if (pageCountInternal <= 0) return@withLock false
+        withContext(Dispatchers.IO) {
+            val p = ensureProcess()
+            val candidates = buildList {
+                add(preferredPage.coerceIn(0, pageCountInternal - 1))
+                for (idx in 0 until minOf(pageCountInternal, 10)) add(idx)
+                add(pageCountInternal / 2)
+            }.distinct()
+            for (page in candidates) {
+                val boxes = textCache[page] ?: fetchTextHitboxesLocked(p, page).also { textCache[page] = it }
+                if (boxes.any { box -> box.text.any { ch -> !ch.isWhitespace() } }) {
+                    return@withContext true
+                }
+            }
+            false
+        }
+    }
+
     private fun fetchTextHitboxesLocked(p: EraPdfProcess, pageIndex: Int): List<TextHitbox> {
         val res = p.sendCommand(
             StProtocol.CMD_REQ_PAGE_TEXT,

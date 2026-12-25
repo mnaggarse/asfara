@@ -395,10 +395,10 @@ fun LibraryScreen(
                     ) { mode ->
                         if (mode == ViewMode.GRID) {
                             LazyVerticalGrid(
-                                columns = GridCells.Adaptive(minSize = 152.dp),
+                                columns = GridCells.Fixed(3),
                                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.fillMaxSize(),
                             ) {
                                 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -416,7 +416,6 @@ fun LibraryScreen(
                                     items(state.visibleBooks, key = { it.id }) { book ->
                                         BookGridCard(
                                             book = book,
-                                            isActiveBook = book.id == state.heroBook?.id,
                                             onClick = { onOpenBook(book.id) },
                                             onFavoriteClick = { viewModel.toggleFavorite(book) },
                                             onRename = { renameTarget = book },
@@ -448,7 +447,6 @@ fun LibraryScreen(
                                     items(state.visibleBooks, key = { it.id }) { book ->
                                         BookListCard(
                                             book = book,
-                                            isActiveBook = book.id == state.heroBook?.id,
                                             onClick = { onOpenBook(book.id) },
                                             onFavoriteClick = { viewModel.toggleFavorite(book) },
                                             onRename = { renameTarget = book },
@@ -542,7 +540,6 @@ fun LibraryScreen(
                 items(matches, key = { it.id }) { book ->
                     SearchResultCard(
                         book = book,
-                        isActiveBook = book.id == state.heroBook?.id,
                         onClick = {
                             viewModel.setSearchQuery(q)
                             scope.launch { searchBarState.animateToCollapsed() }
@@ -809,7 +806,6 @@ private fun ContinueReadingHeroCard(
 @Composable
 private fun BookGridCard(
     book: Book,
-    isActiveBook: Boolean,
     onClick: () -> Unit,
     onFavoriteClick: () -> Unit,
     onRename: () -> Unit,
@@ -820,22 +816,14 @@ private fun BookGridCard(
     var menuOpen by remember { mutableStateOf(false) }
     val pct = (book.progress * 100).roundToInt()
 
-    val cardShape = MaterialTheme.shapes.largeIncreased
+    val cardShape = MaterialTheme.shapes.large
     Box(modifier = modifier.fillMaxWidth()) {
         Surface(
             shape = cardShape,
-            color = if (isActiveBook) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerLow
-            },
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
             border = BorderStroke(
-                width = if (isActiveBook) 1.5.dp else 1.dp,
-                color = if (isActiveBook) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                },
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -847,10 +835,10 @@ private fun BookGridCard(
         ) {
             Column(
                 modifier = Modifier.padding(
-                    start = 10.dp,
-                    end = 10.dp,
-                    top = 10.dp,
-                    bottom = 18.dp,
+                    start = 7.dp,
+                    end = 7.dp,
+                    top = 7.dp,
+                    bottom = 14.dp,
                 ),
             ) {
                 BookCoverThumbnail(
@@ -859,10 +847,10 @@ private fun BookGridCard(
                     placeholderLabel = book.title,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(0.76f)
-                        .clip(RoundedCornerShape(14.dp)),
+                        .aspectRatio(0.74f)
+                        .clip(RoundedCornerShape(10.dp)),
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
                     text = book.title,
                     style = MaterialTheme.typography.titleSmallEmphasized,
@@ -878,17 +866,20 @@ private fun BookGridCard(
                 ) {
                     Text(
                         text = stringResource(R.string.lib_page_number, book.displayPageNumber),
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
+                        softWrap = false,
                     )
                     Text(
                         text = stringResource(R.string.lib_progress_pct, pct),
                         style = MaterialTheme.typography.labelSmallEmphasized,
-                        color = if (isActiveBook) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(
                     progress = { book.progress },
                     modifier = Modifier
@@ -918,7 +909,6 @@ private fun BookGridCard(
 @Composable
 private fun BookListCard(
     book: Book,
-    isActiveBook: Boolean,
     onClick: () -> Unit,
     onFavoriteClick: () -> Unit,
     onRename: () -> Unit,
@@ -933,18 +923,10 @@ private fun BookListCard(
     Box(modifier = modifier.fillMaxWidth()) {
         Surface(
             shape = cardShape,
-            color = if (isActiveBook) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerLow
-            },
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
             border = BorderStroke(
-                width = if (isActiveBook) 1.5.dp else 1.dp,
-                color = if (isActiveBook) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                },
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -998,7 +980,7 @@ private fun BookListCard(
                             Text(
                                 text = stringResource(R.string.lib_progress_pct, pct),
                                 style = MaterialTheme.typography.labelSmallEmphasized,
-                                color = if (isActiveBook) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
                         if (book.author.isNotBlank()) {
@@ -1041,25 +1023,16 @@ private fun BookListCard(
 @Composable
 private fun SearchResultCard(
     book: Book,
-    isActiveBook: Boolean,
     onClick: () -> Unit,
 ) {
     val pct = (book.progress * 100).roundToInt()
     val cardShape = MaterialTheme.shapes.largeIncreased
     Surface(
         shape = cardShape,
-        color = if (isActiveBook) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(
-            width = if (isActiveBook) 1.5.dp else 1.dp,
-            color = if (isActiveBook) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-            },
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
         ),
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
@@ -1104,7 +1077,7 @@ private fun SearchResultCard(
                     Text(
                         text = stringResource(R.string.lib_progress_pct, pct),
                         style = MaterialTheme.typography.labelSmallEmphasized,
-                        color = if (isActiveBook) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
                 LinearProgressIndicator(
