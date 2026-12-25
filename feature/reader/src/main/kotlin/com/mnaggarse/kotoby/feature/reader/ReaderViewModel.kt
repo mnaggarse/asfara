@@ -45,7 +45,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -98,6 +100,7 @@ data class ReaderUiState(
     val cropSettings: CropSettings = CropSettings(),
     val themeConfig: ReaderThemeConfig = ReaderThemeConfig(),
     val keepScreenOn: Boolean = true,
+    val straightenHighlighter: Boolean = true,
     val supportsTextExtraction: Boolean = false,
     val annotateMode: Boolean = false,
     val activeTool: AnnotTool = AnnotTool.NONE,
@@ -233,6 +236,14 @@ class ReaderViewModel @Inject constructor(
                 _uiState.update { it.copy(annotationPrefs = prefs) }
             }
         }
+        viewModelScope.launch {
+            settingsRepository.settings
+                .map { it.straightenHighlighter }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    _uiState.update { it.copy(straightenHighlighter = enabled) }
+                }
+        }
     }
 
     private suspend fun loadBookAndOpen(password: CharArray?) {
@@ -269,6 +280,7 @@ class ReaderViewModel @Inject constructor(
                 cropSettings = crop,
                 themeConfig = theme,
                 keepScreenOn = appSettings.keepScreenOn,
+                straightenHighlighter = appSettings.straightenHighlighter,
                 annotationAuthor = appSettings.annotationAuthor,
             )
         }
@@ -396,8 +408,8 @@ class ReaderViewModel @Inject constructor(
     private fun cleanBitmapKey(pageIndex: Int, hiddenAnnotObjNum: Int, widthPx: Int): String {
         val state = _uiState.value
         val cropRect = state.effectiveCropRectForPage(pageIndex)
-        val bucketWidth = ((widthPx + 63) / 64) * 64
-        return "${pageIndex}_${hiddenAnnotObjNum}_${bucketWidth}_${cropRect.left}_${cropRect.top}_${cropRect.right}_${cropRect.bottom}_${state.renderEpoch}"
+        val exactWidth = widthPx.coerceIn(64, 3600)
+        return "${pageIndex}_${hiddenAnnotObjNum}_${exactWidth}_${cropRect.left}_${cropRect.top}_${cropRect.right}_${cropRect.bottom}_${state.renderEpoch}"
     }
 
     fun getCachedCleanBitmap(pageIndex: Int, hiddenAnnotObjNum: Int, widthPx: Int): Bitmap? {
@@ -413,9 +425,9 @@ class ReaderViewModel @Inject constructor(
         cleanBitmapEntry?.let { if (it.first == key && !it.second.isRecycled) return it.second }
         val state = _uiState.value
         val cropRect = state.effectiveCropRectForPage(pageIndex)
-        val bucketWidth = ((widthPx + 63) / 64) * 64
+        val exactWidth = widthPx.coerceIn(64, 3600)
         val bmp = runSafelyOrNull {
-            s.renderPageWithoutAnnotation(pageIndex, hiddenAnnotObjNum, bucketWidth, cropRect)
+            s.renderPageWithoutAnnotation(pageIndex, hiddenAnnotObjNum, exactWidth, cropRect)
         } ?: return null
         cleanBitmapEntry = key to bmp
         return bmp
@@ -465,15 +477,28 @@ class ReaderViewModel @Inject constructor(
         val state = _uiState.value
         val rev = state.pageRevisions[pageIndex] ?: 0
         val cropRect = state.effectiveCropRectForPage(pageIndex)
-        val bucketWidth = ((widthPx + 63) / 64) * 64
-        val cacheKey = "${pageIndex}_${bucketWidth}_${cropRect.left}_${cropRect.top}_${cropRect.right}_${cropRect.bottom}_${state.renderEpoch}_$rev"
+        val exactWidth = widthPx.coerceIn(64, 3600)
+        val cacheKey = "${pageIndex}_${exactWidth}_${cropRect.left}_${cropRect.top}_${cropRect.right}_${cropRect.bottom}_${state.renderEpoch}_$rev"
         bitmapCache.get(cacheKey)?.let { if (!it.isRecycled) return it }
 
-        val bmp = runSafelyOrNull { s.renderPage(pageIndex, bucketWidth, cropRect, preview = false) }
+        val bmp = runSafelyOrNull { s.renderPage(pageIndex, exactWidth, cropRect, preview = false) }
         if (bmp != null) {
             bitmapCache.put(cacheKey, bmp)
         }
         return bmp
+    }
+
+    suspend fun renderPageRegionBitmap(
+        pageIndex: Int,
+        region: NormalizedRect,
+        widthPx: Int,
+        heightPx: Int,
+    ): Bitmap? {
+        activeThemeJob?.join()
+        val s = session ?: return null
+        return runSafelyOrNull {
+            s.renderPageRegion(pageIndex, region, widthPx, heightPx)
+        }
     }
 
     suspend fun getPageTextHitboxes(pageIndex: Int): List<TextHitbox> {

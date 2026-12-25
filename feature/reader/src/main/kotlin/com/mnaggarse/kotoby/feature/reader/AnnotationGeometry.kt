@@ -595,4 +595,68 @@ object AnnotationGeometry {
             bottom = pts.maxOf { it.y },
         )
     }
+
+    /**
+     * Snaps a freehand highlighter stroke into a perfectly straight 2-point segment when the
+     * drawn path is close to linear. Snaps near-horizontal and near-vertical strokes to the
+     * average perpendicular position so lines sit cleanly across text.
+     */
+    fun straightenIfNearLine(
+        points: List<NormalizedPoint>,
+        widthPt: Float,
+        heightPt: Float,
+    ): List<NormalizedPoint> {
+        if (points.size < 2) return points
+        val w = widthPt.coerceAtLeast(1f)
+        val h = heightPt.coerceAtLeast(1f)
+
+        val sx = points.first().x * w
+        val sy = points.first().y * h
+        val ex = points.last().x * w
+        val ey = points.last().y * h
+        val dx = ex - sx
+        val dy = ey - sy
+        val chordLen = hypot(dx, dy)
+        if (chordLen < 18f) return points
+
+        var pathLen = 0f
+        for (i in 0 until points.size - 1) {
+            pathLen += hypot(
+                (points[i + 1].x - points[i].x) * w,
+                (points[i + 1].y - points[i].y) * h,
+            )
+        }
+        if (pathLen <= 1e-4f || chordLen / pathLen < 0.92f) return points
+
+        val maxAllowedDev = min(18f, max(10f, chordLen * 0.085f))
+        var maxPerp = 0f
+        for (p in points) {
+            val d = distancePointToSegment(p.x * w, p.y * h, sx, sy, ex, ey)
+            if (d > maxPerp) maxPerp = d
+            if (maxPerp > maxAllowedDev) return points
+        }
+
+        val first = points.first()
+        val last = points.last()
+        return when {
+            abs(dy) <= abs(dx) * 0.15f -> {
+                val avgY = (points.sumOf { it.y.toDouble() } / points.size).toFloat().coerceIn(0f, 1f)
+                listOf(
+                    NormalizedPoint(first.x.coerceIn(0f, 1f), avgY),
+                    NormalizedPoint(last.x.coerceIn(0f, 1f), avgY),
+                )
+            }
+            abs(dx) <= abs(dy) * 0.15f -> {
+                val avgX = (points.sumOf { it.x.toDouble() } / points.size).toFloat().coerceIn(0f, 1f)
+                listOf(
+                    NormalizedPoint(avgX, first.y.coerceIn(0f, 1f)),
+                    NormalizedPoint(avgX, last.y.coerceIn(0f, 1f)),
+                )
+            }
+            else -> listOf(
+                NormalizedPoint(first.x.coerceIn(0f, 1f), first.y.coerceIn(0f, 1f)),
+                NormalizedPoint(last.x.coerceIn(0f, 1f), last.y.coerceIn(0f, 1f)),
+            )
+        }
+    }
 }

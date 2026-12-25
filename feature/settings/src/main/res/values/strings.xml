@@ -50,6 +50,8 @@
     <string name="set_clear_cache">Clear</string>
     <string name="set_cache_cleared">Cleared %1$s of temporary files</string>
     <string name="set_section_annotations">Annotations</string>
+    <string name="set_straighten_highlighter">Straighten highlighter lines</string>
+    <string name="set_straighten_highlighter_desc">Snap near-straight highlighter strokes into clean straight lines</string>
     <string name="set_annot_author">Author name</string>
     <string name="set_annot_author_desc">Written to the PDF /T field on annotations</string>
     <string name="set_annot_author_hint">Kotoby</string>

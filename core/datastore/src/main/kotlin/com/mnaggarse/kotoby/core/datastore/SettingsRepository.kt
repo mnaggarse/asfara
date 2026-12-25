@@ -50,6 +50,7 @@ interface SettingsRepository {
     suspend fun setDefaultColorMode(mode: PageColorMode)
     suspend fun setDefaultInvertImages(enabled: Boolean)
     suspend fun setKeepScreenOn(enabled: Boolean)
+    suspend fun setStraightenHighlighter(enabled: Boolean)
     suspend fun setAnnotationAuthor(author: String)
     suspend fun saveAnnotationPrefs(prefs: AnnotationPreferences)
 }
@@ -72,6 +73,7 @@ class DataStoreSettingsRepository @Inject constructor(
         val COLOR_MODE = stringPreferencesKey("default_color_mode")
         val INVERT_IMAGES = booleanPreferencesKey("default_invert_images")
         val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
+        val STRAIGHTEN_HIGHLIGHTER = booleanPreferencesKey("straighten_highlighter")
         val ANNOT_AUTHOR = stringPreferencesKey("annotation_author")
         val ANNOT_PREFS_JSON = stringPreferencesKey("annotation_prefs_json")
     }
@@ -97,6 +99,7 @@ class DataStoreSettingsRepository @Inject constructor(
                 defaultColorMode = p[Keys.COLOR_MODE].enumOr(PageColorMode.DAY),
                 defaultInvertImages = p[Keys.INVERT_IMAGES] ?: false,
                 keepScreenOn = p[Keys.KEEP_SCREEN_ON] ?: true,
+                straightenHighlighter = p[Keys.STRAIGHTEN_HIGHLIGHTER] ?: true,
                 annotationAuthor = p[Keys.ANNOT_AUTHOR]?.takeIf { it.isNotBlank() } ?: "Kotoby",
             )
         }
@@ -157,6 +160,10 @@ class DataStoreSettingsRepository @Inject constructor(
 
     override suspend fun setKeepScreenOn(enabled: Boolean) {
         context.kotobyDataStore.edit { it[Keys.KEEP_SCREEN_ON] = enabled }
+    }
+
+    override suspend fun setStraightenHighlighter(enabled: Boolean) {
+        context.kotobyDataStore.edit { it[Keys.STRAIGHTEN_HIGHLIGHTER] = enabled }
     }
 
     override suspend fun setAnnotationAuthor(author: String) {

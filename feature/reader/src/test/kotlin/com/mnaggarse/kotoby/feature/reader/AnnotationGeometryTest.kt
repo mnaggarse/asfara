@@ -164,4 +164,69 @@ class AnnotationGeometryTest {
         assertEquals(0.6f, resized.right, 1e-4f)
         assertEquals(0.6f, resized.bottom, 1e-4f)
     }
+
+    @Test
+    fun straightenIfNearLine_snapsWobblyHorizontalStrokeToLevelLine() {
+        val wobbly = listOf(
+            NormalizedPoint(0.1f, 0.50f),
+            NormalizedPoint(0.25f, 0.508f),
+            NormalizedPoint(0.45f, 0.494f),
+            NormalizedPoint(0.65f, 0.505f),
+            NormalizedPoint(0.85f, 0.512f),
+        )
+        val result = AnnotationGeometry.straightenIfNearLine(wobbly, widthPt = 595f, heightPt = 842f)
+        assertEquals(2, result.size)
+        assertEquals(0.1f, result[0].x, 1e-4f)
+        assertEquals(0.85f, result[1].x, 1e-4f)
+        assertEquals(result[0].y, result[1].y, 1e-5f)
+    }
+
+    @Test
+    fun straightenIfNearLine_snapsWobblyVerticalStrokeToVerticalLine() {
+        val wobbly = listOf(
+            NormalizedPoint(0.40f, 0.1f),
+            NormalizedPoint(0.405f, 0.3f),
+            NormalizedPoint(0.396f, 0.5f),
+            NormalizedPoint(0.403f, 0.7f),
+        )
+        val result = AnnotationGeometry.straightenIfNearLine(wobbly, widthPt = 595f, heightPt = 842f)
+        assertEquals(2, result.size)
+        assertEquals(result[0].x, result[1].x, 1e-5f)
+        assertEquals(0.1f, result[0].y, 1e-4f)
+        assertEquals(0.7f, result[1].y, 1e-4f)
+    }
+
+    @Test
+    fun straightenIfNearLine_snapsNearStraightDiagonalStroke() {
+        val diag = listOf(
+            NormalizedPoint(0.1f, 0.2f),
+            NormalizedPoint(0.3f, 0.355f),
+            NormalizedPoint(0.5f, 0.495f),
+            NormalizedPoint(0.7f, 0.65f),
+        )
+        val result = AnnotationGeometry.straightenIfNearLine(diag, widthPt = 595f, heightPt = 842f)
+        assertEquals(2, result.size)
+        assertEquals(0.1f, result[0].x, 1e-4f)
+        assertEquals(0.2f, result[0].y, 1e-4f)
+        assertEquals(0.7f, result[1].x, 1e-4f)
+        assertEquals(0.65f, result[1].y, 1e-4f)
+    }
+
+    @Test
+    fun straightenIfNearLine_keepsCurvedAndShortStrokesUnchanged() {
+        val arc = listOf(
+            NormalizedPoint(0.1f, 0.5f),
+            NormalizedPoint(0.3f, 0.32f),
+            NormalizedPoint(0.5f, 0.25f),
+            NormalizedPoint(0.7f, 0.32f),
+            NormalizedPoint(0.9f, 0.5f),
+        )
+        assertEquals(arc, AnnotationGeometry.straightenIfNearLine(arc, widthPt = 595f, heightPt = 842f))
+
+        val tiny = listOf(
+            NormalizedPoint(0.5f, 0.5f),
+            NormalizedPoint(0.51f, 0.502f),
+        )
+        assertEquals(tiny, AnnotationGeometry.straightenIfNearLine(tiny, widthPt = 595f, heightPt = 842f))
+    }
 }

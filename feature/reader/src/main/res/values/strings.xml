@@ -13,8 +13,6 @@
     <string name="rdr_copy">Copy</string>
     <string name="rdr_share">Share</string>
     <string name="rdr_copied">Text copied</string>
-    <string name="rdr_saving">Saving to PDF…</string>
-    <string name="rdr_saved">Saved in PDF</string>
     <string name="rdr_saved_copy">Saved a copy</string>
     <string name="rdr_readonly_msg">Original file is read-only</string>
     <string name="rdr_save_copy">Save a copy</string>

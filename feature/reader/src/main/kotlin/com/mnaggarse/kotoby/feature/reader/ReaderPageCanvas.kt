@@ -23,6 +23,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -30,6 +32,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -42,6 +46,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextLayoutResult
@@ -51,6 +57,8 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mnaggarse.kotoby.core.model.AnnotTool
@@ -62,13 +70,19 @@ import com.mnaggarse.kotoby.core.model.PdfAnnotation
 import com.mnaggarse.kotoby.core.model.TextAlignment
 import com.mnaggarse.kotoby.core.model.TextHitbox
 import com.mnaggarse.kotoby.core.model.ToolStyle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 data class PendingTextSelection(
@@ -80,6 +94,12 @@ data class PendingTextSelection(
     val endIndex: Int = -1,
     val startHandle: NormalizedPoint? = null,
     val endHandle: NormalizedPoint? = null,
+)
+
+data class ViewportZoomState(
+    val scale: Float = 1f,
+    val panX: Float = 0f,
+    val panY: Float = 0f,
 )
 
 private data class NormalPageSnapshot(
@@ -96,6 +116,18 @@ private data class CleanPageSnapshot(
     val bitmap: Bitmap,
 )
 
+private data class ZoomTileSnapshot(
+    val bitmap: Bitmap,
+    val imageBitmap: ImageBitmap,
+    val localRect: Rect,
+    val layoutWidthPx: Int,
+    val layoutHeightPx: Int,
+    val zoomScale: Float,
+    val revision: Int,
+    val renderEpoch: Int,
+    val cropRect: NormalizedRect,
+)
+
 @Composable
 fun ReaderPageView(
     pageIndex: Int,
@@ -108,6 +140,7 @@ fun ReaderPageView(
     activeTool: AnnotTool,
     activeStyle: ToolStyle,
     eraserRadiusPt: Float,
+    straightenHighlighter: Boolean = true,
     annotations: List<PdfAnnotation>,
     pendingOverlays: List<PendingPageOverlay>,
     selectedAnnotation: PdfAnnotation?,
@@ -118,6 +151,9 @@ fun ReaderPageView(
     getCachedCleanBitmap: (Int, Int, Int) -> Bitmap?,
     fetchCleanBitmap: suspend (Int, Int, Int) -> Bitmap?,
     renderBitmap: suspend (Int, Int, Int?) -> Bitmap?,
+    renderPageRegion: suspend (Int, NormalizedRect, Int, Int) -> Bitmap? = { _, _, _, _ -> null },
+    viewportZoomProvider: () -> ViewportZoomState = { ViewportZoomState() },
+    viewportCoordsProvider: () -> LayoutCoordinates? = { null },
     onPageRevisionRendered: (Int, Int) -> Unit,
     loadHitboxes: suspend (Int) -> List<TextHitbox>,
     onToggleBars: () -> Unit,
@@ -167,6 +203,8 @@ fun ReaderPageView(
 
     var normalSnapshot by remember(pageIndex) { mutableStateOf<NormalPageSnapshot?>(null) }
     var cleanSnapshot by remember(pageIndex) { mutableStateOf<CleanPageSnapshot?>(null) }
+    var zoomTileSnapshot by remember(pageIndex) { mutableStateOf<ZoomTileSnapshot?>(null) }
+    val pageCoordsRef = remember(pageIndex) { arrayOfNulls<LayoutCoordinates>(1) }
     val displayedRev = normalSnapshot?.revision ?: -1
 
     val selectedOnThisPage = selectedAnnotation?.takeIf { it.pageIndex == pageIndex }
@@ -186,6 +224,7 @@ fun ReaderPageView(
     val latestCrop by rememberUpdatedState(cropRect)
     val latestDims by rememberUpdatedState(dims)
     val latestEraserRadius by rememberUpdatedState(eraserRadiusPt)
+    val latestStraightenHighlighter by rememberUpdatedState(straightenHighlighter)
     val latestOnRevisionRendered by rememberUpdatedState(onPageRevisionRendered)
     val latestOnToggleBars by rememberUpdatedState(onToggleBars)
     val latestOnSelectAnnotation by rememberUpdatedState(onSelectAnnotation)
@@ -222,10 +261,11 @@ fun ReaderPageView(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(effectiveRatio)
-            .background(placeholderBgColor),
+            .background(placeholderBgColor)
+            .onGloballyPositioned { pageCoordsRef[0] = it },
         contentAlignment = Alignment.Center,
     ) {
-        val targetWidthPx = with(density) { maxWidth.roundToPx() }.coerceIn(320, 1800)
+        val targetWidthPx = with(density) { maxWidth.roundToPx() }.coerceIn(320, 3600)
 
         // Normal finalized PDF bitmap loader (updates bitmap + rendered revision atomically).
         LaunchedEffect(pageIndex, isCropReady, targetWidthPx, cropRect, renderEpoch, pageRevision) {
@@ -238,6 +278,105 @@ fun ReaderPageView(
                     latestOnRevisionRendered(pageIndex, requestedRev)
                 }
             }
+        }
+
+        // Crisp viewport slice loader when zoomed in (re-renders only the visible portion at screen DPI).
+        LaunchedEffect(pageIndex, isCropReady, targetWidthPx, cropRect, renderEpoch, pageRevision) {
+            if (!isCropReady) {
+                zoomTileSnapshot = null
+                return@LaunchedEffect
+            }
+            snapshotFlow { viewportZoomProvider() }
+                .distinctUntilChanged()
+                .collectLatest { zoom ->
+                    if (zoom.scale <= 1.1f) {
+                        zoomTileSnapshot = null
+                        return@collectLatest
+                    }
+                    delay(120)
+                    var pCoords = pageCoordsRef[0]
+                    if (pCoords == null) {
+                        withFrameNanos { }
+                        pCoords = pageCoordsRef[0]
+                    }
+                    val vCoords = viewportCoordsProvider()
+                    if (pCoords == null || !pCoords.isAttached || vCoords == null || !vCoords.isAttached) {
+                        return@collectLatest
+                    }
+                    val layoutW = pCoords.size.width
+                    val layoutH = pCoords.size.height
+                    if (layoutW <= 0 || layoutH <= 0) return@collectLatest
+                    val pageW = layoutW.toFloat()
+                    val pageH = layoutH.toFloat()
+
+                    val rawVis = pCoords.localBoundingBoxOf(vCoords, clipBounds = false)
+                    if (!rawVis.left.isFinite() || !rawVis.top.isFinite() ||
+                        !rawVis.right.isFinite() || !rawVis.bottom.isFinite()
+                    ) {
+                        return@collectLatest
+                    }
+                    val clampedL = rawVis.left.coerceIn(0f, pageW)
+                    val clampedT = rawVis.top.coerceIn(0f, pageH)
+                    val clampedR = rawVis.right.coerceIn(0f, pageW)
+                    val clampedB = rawVis.bottom.coerceIn(0f, pageH)
+                    if (clampedR - clampedL < 8f || clampedB - clampedT < 8f) {
+                        zoomTileSnapshot = null
+                        return@collectLatest
+                    }
+
+                    val existing = zoomTileSnapshot
+                    if (existing != null &&
+                        existing.revision == pageRevision &&
+                        existing.renderEpoch == renderEpoch &&
+                        existing.cropRect == cropRect &&
+                        existing.layoutWidthPx == layoutW &&
+                        existing.layoutHeightPx == layoutH &&
+                        !existing.bitmap.isRecycled &&
+                        existing.localRect.left <= clampedL + 1f &&
+                        existing.localRect.top <= clampedT + 1f &&
+                        existing.localRect.right >= clampedR - 1f &&
+                        existing.localRect.bottom >= clampedB - 1f &&
+                        abs(existing.zoomScale - zoom.scale) / zoom.scale < 0.05f
+                    ) {
+                        return@collectLatest
+                    }
+
+                    val padX = (clampedR - clampedL) * 0.08f
+                    val padY = (clampedB - clampedT) * 0.08f
+                    val left = floor((clampedL - padX).coerceIn(0f, pageW))
+                    val top = floor((clampedT - padY).coerceIn(0f, pageH))
+                    val right = ceil((clampedR + padX).coerceIn(0f, pageW))
+                    val bottom = ceil((clampedB + padY).coerceIn(0f, pageH))
+                    if (right - left < 8f || bottom - top < 8f) return@collectLatest
+
+                    val u0 = (left / pageW).coerceIn(0f, 1f)
+                    val v0 = (top / pageH).coerceIn(0f, 1f)
+                    val u1 = (right / pageW).coerceIn(0f, 1f)
+                    val v1 = (bottom / pageH).coerceIn(0f, 1f)
+                    val region = NormalizedRect(
+                        left = cropRect.left + u0 * cropRect.width,
+                        top = cropRect.top + v0 * cropRect.height,
+                        right = cropRect.left + u1 * cropRect.width,
+                        bottom = cropRect.top + v1 * cropRect.height,
+                    )
+                    val reqW = ((right - left) * zoom.scale).roundToInt().coerceIn(16, 3600)
+                    val reqH = ((bottom - top) * zoom.scale).roundToInt().coerceIn(16, 4096)
+
+                    val rendered = renderPageRegion(pageIndex, region, reqW, reqH)
+                    if (rendered != null && !rendered.isRecycled) {
+                        zoomTileSnapshot = ZoomTileSnapshot(
+                            bitmap = rendered,
+                            imageBitmap = rendered.asImageBitmap(),
+                            localRect = Rect(left, top, right, bottom),
+                            layoutWidthPx = layoutW,
+                            layoutHeightPx = layoutH,
+                            zoomScale = zoom.scale,
+                            revision = pageRevision,
+                            renderEpoch = renderEpoch,
+                            cropRect = cropRect,
+                        )
+                    }
+                }
         }
 
         // Background clean bitmap prefetch (intentionally unkeyed on pageRevision so pending moves never drop it mid-flight).
@@ -273,8 +412,37 @@ fun ReaderPageView(
                 bitmap = currentBmp.asImageBitmap(),
                 contentDescription = null,
                 contentScale = contentScale,
+                filterQuality = FilterQuality.Medium,
                 modifier = Modifier.fillMaxSize(),
             )
+        }
+        val activeZoomTile = zoomTileSnapshot?.takeIf {
+            !isShowingClean &&
+                it.revision == pageRevision &&
+                it.renderEpoch == renderEpoch &&
+                it.cropRect == cropRect &&
+                it.layoutWidthPx > 0 &&
+                it.layoutHeightPx > 0 &&
+                !it.bitmap.isRecycled
+        }
+        if (activeZoomTile != null) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val sx = size.width / activeZoomTile.layoutWidthPx.toFloat()
+                val sy = size.height / activeZoomTile.layoutHeightPx.toFloat()
+                val dstLeft = (activeZoomTile.localRect.left * sx).roundToInt()
+                val dstTop = (activeZoomTile.localRect.top * sy).roundToInt()
+                val dstRight = (activeZoomTile.localRect.right * sx).roundToInt()
+                val dstBottom = (activeZoomTile.localRect.bottom * sy).roundToInt()
+                drawImage(
+                    image = activeZoomTile.imageBitmap,
+                    dstOffset = IntOffset(dstLeft, dstTop),
+                    dstSize = IntSize(
+                        (dstRight - dstLeft).coerceAtLeast(1),
+                        (dstBottom - dstTop).coerceAtLeast(1),
+                    ),
+                    filterQuality = FilterQuality.Medium,
+                )
+            }
         }
 
         val overlayModifier = Modifier
@@ -576,8 +744,17 @@ fun ReaderPageView(
                                     }
                                 },
                                 onDragEnd = {
-                                    val pts = liveInkPoints.toList()
-                                    if (!latestTwoFingerPaging && pts.isNotEmpty()) {
+                                    val rawPts = liveInkPoints.toList()
+                                    if (!latestTwoFingerPaging && rawPts.isNotEmpty()) {
+                                        val pts = if (latestActiveTool == AnnotTool.INK_HIGHLIGHT && latestStraightenHighlighter) {
+                                            AnnotationGeometry.straightenIfNearLine(
+                                                points = rawPts,
+                                                widthPt = latestDims.widthPt,
+                                                heightPt = latestDims.heightPt,
+                                            )
+                                        } else {
+                                            rawPts
+                                        }
                                         val minX = pts.minOf { it.x }
                                         val maxX = pts.maxOf { it.x }
                                         val minY = pts.minOf { it.y }

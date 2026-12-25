@@ -132,6 +132,10 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { settingsRepository.setKeepScreenOn(enabled) }
     }
 
+    fun setStraightenHighlighter(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setStraightenHighlighter(enabled) }
+    }
+
     fun setAnnotationAuthor(author: String) {
         viewModelScope.launch { settingsRepository.setAnnotationAuthor(author.take(64)) }
     }

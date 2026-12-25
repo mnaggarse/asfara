@@ -546,26 +546,49 @@ fun SettingsScreen(
             // Annotations section
             item {
                 SectionHeader(stringResource(R.string.set_section_annotations))
-                SegmentedListItem(
-                    onClick = { showAuthorDialog = true },
-                    shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
-                    colors = segmentedColors,
-                    leadingContent = {
-                        Icon(
-                            imageVector = KotobyIcons.FreeText,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                    },
-                    supportingContent = { Text(settings.annotationAuthor) },
-                    trailingContent = {
-                        Icon(
-                            imageVector = KotobyIcons.ChevronRight,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    },
-                ) { Text(stringResource(R.string.set_annot_author)) }
+                Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                    SegmentedListItem(
+                        onClick = { viewModel.setStraightenHighlighter(!settings.straightenHighlighter) },
+                        shapes = ListItemDefaults.segmentedShapes(index = 0, count = 2),
+                        colors = segmentedColors,
+                        leadingContent = {
+                            Icon(
+                                imageVector = KotobyIcons.HighlighterPen,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        },
+                        supportingContent = { Text(stringResource(R.string.set_straighten_highlighter_desc)) },
+                        trailingContent = {
+                            Switch(checked = settings.straightenHighlighter, onCheckedChange = null)
+                        },
+                        modifier = Modifier.semantics {
+                            role = Role.Switch
+                            toggleableState = ToggleableState(settings.straightenHighlighter)
+                        },
+                    ) { Text(stringResource(R.string.set_straighten_highlighter)) }
+
+                    SegmentedListItem(
+                        onClick = { showAuthorDialog = true },
+                        shapes = ListItemDefaults.segmentedShapes(index = 1, count = 2),
+                        colors = segmentedColors,
+                        leadingContent = {
+                            Icon(
+                                imageVector = KotobyIcons.FreeText,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        },
+                        supportingContent = { Text(settings.annotationAuthor) },
+                        trailingContent = {
+                            Icon(
+                                imageVector = KotobyIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                    ) { Text(stringResource(R.string.set_annot_author)) }
+                }
             }
 
             // About & Licenses

@@ -50,6 +50,8 @@
     <string name="set_clear_cache">مسح</string>
     <string name="set_cache_cleared">تم مسح %1$s من الملفات المؤقتة</string>
     <string name="set_section_annotations">التظليلات والتعليقات</string>
+    <string name="set_straighten_highlighter">جعل التظليل خطاً مستقيماً</string>
+    <string name="set_straighten_highlighter_desc">تحويل خطوط التظليل القريبة من الاستقامة إلى خط مستقيم تماماً</string>
     <string name="set_annot_author">اسم المؤلف</string>
     <string name="set_annot_author_desc">يُكتب في حقل /T داخل الـ PDF للتعليقات والملاحظات</string>
     <string name="set_annot_author_hint">Kotoby</string>

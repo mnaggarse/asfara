@@ -33,6 +33,7 @@ import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.sqrt
 import java.nio.ByteBuffer
 import kotlin.math.abs
 
@@ -237,9 +238,8 @@ class PdfDocumentSession internal constructor(
             val sliceW = sliceR - sliceL
             val sliceH = sliceB - sliceT
 
-            val w = targetWidthPx.coerceIn(64, 2400)
             val croppedRatio = (dims.heightPt * sliceH) / (dims.widthPt * sliceW)
-            val h = (w * croppedRatio).toInt().coerceIn(64, 3400)
+            val (w, h) = computePageBitmapSize(targetWidthPx, croppedRatio)
 
             val sx = w / (dims.widthPt * sliceW)
             val sy = h / (dims.heightPt * sliceH)
@@ -257,6 +257,83 @@ class PdfDocumentSession internal constructor(
                     StProtocol.DataItem.IntItem(if (preview) 1 else 0),
                 ),
             )
+            if (res.result != StProtocol.RES_OK) return@withContext null
+            val bytes = (res.items.firstOrNull() as? StProtocol.DataItem.BytesItem)?.bytes ?: return@withContext null
+            if (bytes.size != w * h * 4) return@withContext null
+
+            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(bytes))
+            bitmap
+        }
+    }
+
+    /**
+     * Renders an arbitrary normalized sub-rectangle of the full page at the requested pixel size
+     * so zoomed viewports stay razor-sharp without allocating full-page high-DPI bitmaps.
+     */
+    suspend fun renderPageRegion(
+        pageIndex: Int,
+        region: NormalizedRect,
+        targetWidthPx: Int,
+        targetHeightPx: Int,
+    ): Bitmap? = mutex.withLock {
+        currentCoroutineContext().ensureActive()
+        withContext(Dispatchers.IO) {
+            currentCoroutineContext().ensureActive()
+            val p = ensureProcess()
+            val dims = dimsCache[pageIndex] ?: run {
+                val info = p.sendCommand(
+                    StProtocol.CMD_REQ_PAGE_INFO,
+                    listOf(StProtocol.DataItem.IntItem(pageIndex)),
+                )
+                val arr = info.items.firstOrNull()?.asFloatArray()
+                val d = if (arr != null && arr.size >= 2 && arr[0] > 0f && arr[1] > 0f) {
+                    PageDimensions(arr[0], arr[1])
+                } else {
+                    PageDimensions(595f, 842f)
+                }
+                dimsCache[pageIndex] = d
+                d
+            }
+
+            if (pageIndex !in loadedPages) {
+                val loadRes = p.sendCommand(
+                    StProtocol.CMD_REQ_PAGE,
+                    listOf(
+                        StProtocol.DataItem.IntItem(pageIndex),
+                        StProtocol.DataItem.IntItem(0),
+                    ),
+                )
+                if (loadRes.result != StProtocol.RES_OK) return@withContext null
+                loadedPages.add(pageIndex)
+                evictDistantPagesLocked(p, pageIndex)
+            }
+
+            val rL = region.left.coerceIn(0f, 0.9999f)
+            val rT = region.top.coerceIn(0f, 0.9999f)
+            val rR = region.right.coerceIn(rL + 0.0001f, 1f)
+            val rB = region.bottom.coerceIn(rT + 0.0001f, 1f)
+            val regW = rR - rL
+            val regH = rB - rT
+
+            val (w, h) = clampBitmapSize(targetWidthPx, targetHeightPx)
+            val sx = w / (dims.widthPt * regW)
+            val sy = h / (dims.heightPt * regH)
+            val tx = -rL * dims.widthPt * sx
+            val ty = -rT * dims.heightPt * sy
+            val matrix = floatArrayOf(sx, 0f, 0f, sy, tx, ty)
+
+            val res = p.sendCommand(
+                StProtocol.CMD_REQ_PAGE_RENDER,
+                listOf(
+                    StProtocol.DataItem.IntItem(pageIndex),
+                    StProtocol.DataItem.IntItem(w),
+                    StProtocol.DataItem.IntItem(h),
+                    StProtocol.DataItem.floatArray(matrix),
+                    StProtocol.DataItem.IntItem(0),
+                ),
+            )
+            currentCoroutineContext().ensureActive()
             if (res.result != StProtocol.RES_OK) return@withContext null
             val bytes = (res.items.firstOrNull() as? StProtocol.DataItem.BytesItem)?.bytes ?: return@withContext null
             if (bytes.size != w * h * 4) return@withContext null
@@ -300,9 +377,8 @@ class PdfDocumentSession internal constructor(
             val sliceW = sliceR - sliceL
             val sliceH = sliceB - sliceT
 
-            val w = targetWidthPx.coerceIn(64, 2400)
             val croppedRatio = (dims.heightPt * sliceH) / (dims.widthPt * sliceW)
-            val h = (w * croppedRatio).toInt().coerceIn(64, 3400)
+            val (w, h) = computePageBitmapSize(targetWidthPx, croppedRatio)
 
             val sx = w / (dims.widthPt * sliceW)
             val sy = h / (dims.heightPt * sliceH)
@@ -1121,6 +1197,42 @@ class PdfDocumentSession internal constructor(
                 }
             }
             return sb.toString() to indexMap.copyOf(outLen)
+        }
+
+        private fun clampBitmapSize(
+            targetW: Int,
+            targetH: Int,
+            maxW: Int = 3600,
+            maxH: Int = 4096,
+            maxPixels: Long = 12_000_000L,
+        ): Pair<Int, Int> {
+            var w = targetW.coerceAtLeast(1)
+            var h = targetH.coerceAtLeast(1)
+            if (w > maxW) {
+                val scale = maxW.toDouble() / w.toDouble()
+                w = maxW
+                h = (h * scale).toInt().coerceAtLeast(1)
+            }
+            if (h > maxH) {
+                val scale = maxH.toDouble() / h.toDouble()
+                h = maxH
+                w = (w * scale).toInt().coerceAtLeast(1)
+            }
+            val pixels = w.toLong() * h.toLong()
+            if (pixels > maxPixels) {
+                val scale = sqrt(maxPixels.toDouble() / pixels.toDouble())
+                w = (w * scale).toInt().coerceAtLeast(1)
+                h = (h * scale).toInt().coerceAtLeast(1)
+            }
+            return w to h
+        }
+
+        private fun computePageBitmapSize(targetWidthPx: Int, croppedRatio: Float): Pair<Int, Int> {
+            val safeRatio = if (croppedRatio.isFinite() && croppedRatio > 0f) croppedRatio else 1.414f
+            val rawW = targetWidthPx.coerceIn(64, 3600)
+            val rawH = (rawW * safeRatio).toInt().coerceAtLeast(64)
+            val (w, h) = clampBitmapSize(rawW, rawH)
+            return w.coerceAtLeast(64) to h.coerceAtLeast(64)
         }
 
         private fun isFirstStrongCharRtl(text: String): Boolean {

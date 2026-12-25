@@ -91,6 +91,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -153,6 +155,9 @@ fun ReaderScreen(
     var panOffsetX by remember { mutableFloatStateOf(0f) }
     var panOffsetY by remember { mutableFloatStateOf(0f) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    val viewportCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val viewportZoomProvider = remember { { ViewportZoomState(zoomScale, panOffsetX, panOffsetY) } }
+    val viewportCoordsProvider = remember { { viewportCoordsRef[0] } }
     var topBarHeightPx by remember { mutableIntStateOf(0) }
     var bottomBarHeightPx by remember { mutableIntStateOf(0) }
     var isHandleDragging by remember { mutableStateOf(false) }
@@ -275,7 +280,8 @@ fun ReaderScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(backdropColor),
+            .background(backdropColor)
+            .onGloballyPositioned { viewportCoordsRef[0] = it },
     ) {
         when {
             state.isLoading -> {
@@ -459,6 +465,8 @@ fun ReaderScreen(
                                 pageIndex = pageIdx,
                                 state = state,
                                 viewModel = viewModel,
+                                viewportZoomProvider = viewportZoomProvider,
+                                viewportCoordsProvider = viewportCoordsProvider,
                                 inlineEditAnnotObjNum = inlineFreeTextSession?.takeIf { it.pageIndex == pageIdx }?.existing?.objNum,
                                 isTwoFingerPaging = isTwoFingerPaging,
                                 onTapPlaceNote = { p, pt -> pendingNotePlacement = p to pt },
@@ -614,6 +622,8 @@ fun ReaderScreen(
                                     pageIndex = pageIdx,
                                     state = state,
                                     viewModel = viewModel,
+                                    viewportZoomProvider = viewportZoomProvider,
+                                    viewportCoordsProvider = viewportCoordsProvider,
                                     inlineEditAnnotObjNum = inlineFreeTextSession?.takeIf { it.pageIndex == pageIdx }?.existing?.objNum,
                                     isTwoFingerPaging = isTwoFingerPaging,
                                     onTapPlaceNote = { p, pt -> pendingNotePlacement = p to pt },
@@ -1050,6 +1060,8 @@ private fun ReaderPageItem(
     pageIndex: Int,
     state: ReaderUiState,
     viewModel: ReaderViewModel,
+    viewportZoomProvider: () -> ViewportZoomState,
+    viewportCoordsProvider: () -> LayoutCoordinates?,
     inlineEditAnnotObjNum: Int?,
     isTwoFingerPaging: Boolean,
     onTapPlaceNote: (Int, NormalizedPoint) -> Unit,
@@ -1086,6 +1098,7 @@ private fun ReaderPageItem(
             activeTool = state.activeTool,
             activeStyle = state.activeToolStyle,
             eraserRadiusPt = state.annotationPrefs.eraserRadiusPt,
+            straightenHighlighter = state.straightenHighlighter,
             annotations = state.annotationsByPage[pageIndex].orEmpty(),
             pendingOverlays = state.pendingOverlaysByPage[pageIndex].orEmpty(),
             selectedAnnotation = state.selectedAnnotation,
@@ -1096,6 +1109,9 @@ private fun ReaderPageItem(
             getCachedCleanBitmap = viewModel::getCachedCleanBitmap,
             fetchCleanBitmap = viewModel::getOrRenderCleanBitmap,
             renderBitmap = viewModel::renderPageBitmap,
+            renderPageRegion = viewModel::renderPageRegionBitmap,
+            viewportZoomProvider = viewportZoomProvider,
+            viewportCoordsProvider = viewportCoordsProvider,
             onPageRevisionRendered = viewModel::onPageRevisionRendered,
             loadHitboxes = viewModel::getPageTextHitboxes,
             onToggleBars = viewModel::toggleBars,
@@ -1147,19 +1163,7 @@ private fun SaveStatusCaption(
     onSaveCopy: () -> Unit,
 ) {
     when (status) {
-        SaveStatus.Idle -> Unit
-        SaveStatus.Saving -> Text(
-            text = stringResource(R.string.rdr_saving),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
-        is SaveStatus.Saved -> Text(
-            text = stringResource(R.string.rdr_saved),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-            maxLines = 1,
-        )
+        SaveStatus.Idle, SaveStatus.Saving, is SaveStatus.Saved -> Unit
         SaveStatus.ReadOnlyNeedsCopy -> TextButton(
             onClick = onSaveCopy,
             contentPadding = PaddingValues(0.dp),
