@@ -159,7 +159,7 @@ static float GetBottomCropBound(const uint8_t *pixels, int width, int height, fl
 
     int ignoreLeft  = ceil(ignoreZoneLeft  * width);
     int ignoreRight = ceil( (1 - ignoreZoneRight) * width);
-    for (y = height - h_line_size; y > height - pageLimit_colontitle_v; y -= h_line_size)
+    for (y = height - h_line_size; y > height - h; y -= h_line_size)
     {
         bool white = IsRectWhite(pixels, width, height, ignoreLeft, y, width - (ignoreLeft + ignoreRight), h_line_size);
         //LE("GetBottomCropBound y = %d white = %d cnt = %d",y,white,white_count);

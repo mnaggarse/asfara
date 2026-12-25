@@ -140,12 +140,8 @@ fun annotTypeLabelRes(type: AnnotationType): Int = when (type) {
 @Composable
 fun AnnotateTopBar(
     activeTool: AnnotTool,
-    canUndo: Boolean,
-    canRedo: Boolean,
     saveStatus: SaveStatus,
     onDone: () -> Unit,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
     onSaveNow: () -> Unit,
     onSaveCopy: () -> Unit,
 ) {
@@ -187,12 +183,6 @@ fun AnnotateTopBar(
                         else -> Unit
                     }
                 }
-                IconButton(onClick = onUndo, enabled = canUndo, shapes = IconButtonDefaults.shapes()) {
-                    Icon(KotobyIcons.Undo, contentDescription = stringResource(R.string.rdr_undo))
-                }
-                IconButton(onClick = onRedo, enabled = canRedo, shapes = IconButtonDefaults.shapes()) {
-                    Icon(KotobyIcons.Redo, contentDescription = stringResource(R.string.rdr_redo))
-                }
                 IconButton(onClick = onSaveNow, shapes = IconButtonDefaults.shapes()) {
                     Icon(KotobyIcons.Check, contentDescription = stringResource(R.string.rdr_save), tint = MaterialTheme.colorScheme.primary)
                 }
@@ -206,10 +196,14 @@ fun AnnotateTopBar(
 fun AnnotateBottomDock(
     activeTool: AnnotTool,
     activeStyle: ToolStyle,
+    canUndo: Boolean,
+    canRedo: Boolean,
     eraserMode: EraserMode,
     eraserRadiusPt: Float,
     onSelectTool: (AnnotTool) -> Unit,
     onUpdateStyle: ((ToolStyle) -> ToolStyle) -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
     onSetEraserMode: (EraserMode) -> Unit,
     onSetEraserRadius: (Float) -> Unit,
 ) {
@@ -280,9 +274,9 @@ fun AnnotateBottomDock(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                 ) {
                     // Draw group
                     AnnotToolButton(activeTool == AnnotTool.INK, KotobyIcons.DrawInk, R.string.rdr_tool_ink) {
@@ -291,7 +285,7 @@ fun AnnotateBottomDock(
                     AnnotToolButton(activeTool == AnnotTool.INK_HIGHLIGHT, KotobyIcons.HighlighterPen, R.string.rdr_tool_ink_highlight) {
                         onSelectTool(if (activeTool == AnnotTool.INK_HIGHLIGHT) AnnotTool.NONE else AnnotTool.INK_HIGHLIGHT)
                     }
-                    VerticalDivider(modifier = Modifier.height(24.dp).padding(horizontal = 4.dp))
+                    VerticalDivider(modifier = Modifier.height(28.dp).padding(horizontal = 2.dp))
 
                     // Temporarily disabled — uncomment to restore Shapes & FreeText tools.
                     /*
@@ -322,6 +316,13 @@ fun AnnotateBottomDock(
                     }
                     AnnotToolButton(activeTool == AnnotTool.ERASER, KotobyIcons.Eraser, R.string.rdr_tool_eraser) {
                         onSelectTool(if (activeTool == AnnotTool.ERASER) AnnotTool.NONE else AnnotTool.ERASER)
+                    }
+                    VerticalDivider(modifier = Modifier.height(28.dp).padding(horizontal = 2.dp))
+                    IconButton(onClick = onUndo, enabled = canUndo, shapes = IconButtonDefaults.shapes()) {
+                        Icon(KotobyIcons.Undo, contentDescription = stringResource(R.string.rdr_undo))
+                    }
+                    IconButton(onClick = onRedo, enabled = canRedo, shapes = IconButtonDefaults.shapes()) {
+                        Icon(KotobyIcons.Redo, contentDescription = stringResource(R.string.rdr_redo))
                     }
                 }
             }
@@ -421,9 +422,9 @@ private fun AnnotToolButton(
         checked = checked,
         onCheckedChange = { onClick() },
         enabled = enabled,
-        modifier = Modifier.size(38.dp),
+        modifier = Modifier.size(48.dp),
     ) {
-        Icon(icon, contentDescription = stringResource(labelRes), modifier = Modifier.size(19.dp))
+        Icon(icon, contentDescription = stringResource(labelRes), modifier = Modifier.size(24.dp))
     }
 }
 

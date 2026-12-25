@@ -36,6 +36,7 @@ import com.mnaggarse.kotoby.core.readerengine.OpenSessionResult
 import com.mnaggarse.kotoby.core.readerengine.PdfDocumentSession
 import com.mnaggarse.kotoby.core.readerengine.PdfEngineManager
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -163,6 +164,7 @@ class ReaderViewModel @Inject constructor(
     private var hasUnsavedChanges = false
 
     private val fullPageRect = NormalizedRect(0f, 0f, 1f, 1f)
+    private val failedSmartCropPages = mutableSetOf<Int>()
 
     private val undoStack = ArrayDeque<UndoAction>()
     private val redoStack = ArrayDeque<UndoAction>()
@@ -178,6 +180,14 @@ class ReaderViewModel @Inject constructor(
         activeAnnotJobs.add(job)
         job.invokeOnCompletion { activeAnnotJobs.remove(job) }
         return job
+    }
+
+    private suspend fun <T> runSafelyOrNull(block: suspend () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
     }
 
     private val bitmapCache = object : LruCache<String, Bitmap>(48 * 1024 * 1024) {
@@ -255,11 +265,12 @@ class ReaderViewModel @Inject constructor(
                 result.session.setThemeConfig(theme)
                 val count = result.session.pageCount
                 val initialPage = book.currentPage.coerceIn(0, (count - 1).coerceAtLeast(0))
-                val initialDims = runCatching {
+                val initialDims = runSafelyOrNull {
                     result.session.getPageDimensions(initialPage)
-                }.getOrDefault(PageDimensions(595f, 842f))
+                } ?: PageDimensions(595f, 842f)
                 val initialSmartCrops = if (crop.autoCrop) {
-                    val smart = runCatching { result.session.computeSmartCrop(initialPage) }.getOrNull()
+                    val smart = runSafelyOrNull { result.session.computeSmartCrop(initialPage) }
+                    if (smart == null) failedSmartCropPages.add(initialPage)
                     mapOf(initialPage to (smart ?: fullPageRect))
                 } else {
                     emptyMap()
@@ -345,7 +356,7 @@ class ReaderViewModel @Inject constructor(
     suspend fun getPageDimensions(pageIndex: Int): PageDimensions {
         _uiState.value.pageDimensions[pageIndex]?.let { return it }
         val s = session ?: return PageDimensions(595f, 842f)
-        val dims = runCatching { s.getPageDimensions(pageIndex) }.getOrDefault(PageDimensions(595f, 842f))
+        val dims = runSafelyOrNull { s.getPageDimensions(pageIndex) } ?: return PageDimensions(595f, 842f)
         _uiState.update { it.copy(pageDimensions = it.pageDimensions + (pageIndex to dims)) }
         return dims
     }
@@ -378,9 +389,9 @@ class ReaderViewModel @Inject constructor(
         val state = _uiState.value
         val cropRect = state.effectiveCropRectForPage(pageIndex)
         val bucketWidth = ((widthPx + 63) / 64) * 64
-        val bmp = runCatching {
+        val bmp = runSafelyOrNull {
             s.renderPageWithoutAnnotation(pageIndex, hiddenAnnotObjNum, bucketWidth, cropRect)
-        }.getOrNull() ?: return null
+        } ?: return null
         cleanBitmapEntry = key to bmp
         return bmp
     }
@@ -432,7 +443,7 @@ class ReaderViewModel @Inject constructor(
         val cacheKey = "${pageIndex}_${bucketWidth}_${cropRect.left}_${cropRect.top}_${cropRect.right}_${cropRect.bottom}_${state.renderEpoch}_$rev"
         bitmapCache.get(cacheKey)?.let { if (!it.isRecycled) return it }
 
-        val bmp = runCatching { s.renderPage(pageIndex, bucketWidth, cropRect, preview = false) }.getOrNull()
+        val bmp = runSafelyOrNull { s.renderPage(pageIndex, bucketWidth, cropRect, preview = false) }
         if (bmp != null) {
             bitmapCache.put(cacheKey, bmp)
         }
@@ -573,9 +584,19 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun updateCropSettings(crop: CropSettings) {
-        _uiState.update {
-            it.copy(cropSettings = crop, renderEpoch = it.renderEpoch + 1)
+        _uiState.update { st ->
+            val nextSmartCrops = if (crop.autoCrop && failedSmartCropPages.isNotEmpty()) {
+                st.smartCrops - failedSmartCropPages
+            } else {
+                st.smartCrops
+            }
+            st.copy(
+                cropSettings = crop,
+                smartCrops = nextSmartCrops,
+                renderEpoch = st.renderEpoch + 1,
+            )
         }
+        if (crop.autoCrop) failedSmartCropPages.clear()
         bitmapCache.evictAll()
         cleanBitmapEntry = null
         viewModelScope.launch {
@@ -604,10 +625,16 @@ class ReaderViewModel @Inject constructor(
     private suspend fun computeSmartCropIfNeeded(pageIndex: Int) {
         val s = session ?: return
         if (_uiState.value.smartCrops.containsKey(pageIndex)) return
-        val smart = runCatching { s.computeSmartCrop(pageIndex) }.getOrNull() ?: fullPageRect
+        val smart = runSafelyOrNull { s.computeSmartCrop(pageIndex) }
+        if (smart == null) {
+            failedSmartCropPages.add(pageIndex)
+        } else {
+            failedSmartCropPages.remove(pageIndex)
+        }
+        val resolved = smart ?: fullPageRect
         _uiState.update { st ->
             if (st.smartCrops.containsKey(pageIndex)) st
-            else st.copy(smartCrops = st.smartCrops + (pageIndex to smart))
+            else st.copy(smartCrops = st.smartCrops + (pageIndex to resolved))
         }
     }
 

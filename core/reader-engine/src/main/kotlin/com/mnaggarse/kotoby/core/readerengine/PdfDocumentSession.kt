@@ -48,6 +48,7 @@ class PdfDocumentSession internal constructor(
     private var proc: EraPdfProcess? = null
     private var pageCountInternal: Int = 0
     private val dimsCache = HashMap<Int, PageDimensions>()
+    private val smartCropCache = HashMap<Int, NormalizedRect>()
     private val textCache = HashMap<Int, List<TextHitbox>>()
     private var activeTheme: ReaderThemeConfig = ReaderThemeConfig()
     private var loadedPages = HashSet<Int>()
@@ -222,16 +223,7 @@ class PdfDocumentSession internal constructor(
                 )
                 if (loadRes.result != StProtocol.RES_OK) return@withContext null
                 loadedPages.add(pageIndex)
-                // Keep memory bounded by freeing distant pages.
-                if (loadedPages.size > 8) {
-                    val toFree = loadedPages.filter { abs(it - pageIndex) > 5 }
-                    for (old in toFree) {
-                        runCatching {
-                            p.sendCommand(StProtocol.CMD_REQ_PAGE_FREE, listOf(StProtocol.DataItem.IntItem(old)))
-                        }
-                        loadedPages.remove(old)
-                    }
-                }
+                evictDistantPagesLocked(p, pageIndex)
             }
 
             val sliceL = cropRect.left.coerceIn(0f, 0.45f)
@@ -401,7 +393,19 @@ class PdfDocumentSession internal constructor(
         }
     }
 
+    private fun evictDistantPagesLocked(p: EraPdfProcess, keepPage: Int) {
+        if (loadedPages.size <= 8) return
+        val toFree = loadedPages.filter { abs(it - keepPage) > 5 }
+        for (old in toFree) {
+            runCatching {
+                p.sendCommand(StProtocol.CMD_REQ_PAGE_FREE, listOf(StProtocol.DataItem.IntItem(old)))
+            }
+            loadedPages.remove(old)
+        }
+    }
+
     suspend fun computeSmartCrop(pageIndex: Int): NormalizedRect? = mutex.withLock {
+        smartCropCache[pageIndex]?.let { return@withLock it }
         withContext(Dispatchers.IO) {
             val p = ensureProcess()
             val dims = dimsCache[pageIndex] ?: run {
@@ -430,6 +434,12 @@ class PdfDocumentSession internal constructor(
                     StProtocol.DataItem.FloatItem(1f),
                 ),
             )
+            // processSmartCrop calls renderPage() -> getPage(index, true), so track and evict
+            // distant pages here to avoid unbounded native display list growth on large books.
+            if (res.result == StProtocol.RES_OK || res.result == StProtocol.RES_INTERNAL_ERROR) {
+                loadedPages.add(pageIndex)
+                evictDistantPagesLocked(p, pageIndex)
+            }
             if (res.result != StProtocol.RES_OK || res.items.isEmpty()) return@withContext null
             val arr = res.items[0].asFloatArray()
             if (arr.size < 4) return@withContext null
@@ -438,7 +448,7 @@ class PdfDocumentSession internal constructor(
                 top = arr[1].coerceIn(0f, 0.35f),
                 right = arr[2].coerceIn(0.65f, 1f),
                 bottom = arr[3].coerceIn(0.65f, 1f),
-            )
+            ).also { smartCropCache[pageIndex] = it }
         }
     }
 
@@ -1003,6 +1013,7 @@ class PdfDocumentSession internal constructor(
         passwordChars?.fill('\u0000')
         passwordChars = null
         dimsCache.clear()
+        smartCropCache.clear()
         textCache.clear()
         loadedPages.clear()
         runCatching { workingFile.delete() }

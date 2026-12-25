@@ -25,6 +25,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
@@ -101,6 +102,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -169,6 +171,7 @@ fun ReaderScreen(
     var topBarHeightPx by remember { mutableIntStateOf(0) }
     var bottomBarHeightPx by remember { mutableIntStateOf(0) }
     var isHandleDragging by remember { mutableStateOf(false) }
+    var isTwoFingerPaging by remember { mutableStateOf(false) }
     var handlePreviewPage by remember { mutableIntStateOf(0) }
     var scrubScrollCallback by remember { mutableStateOf<((Int) -> Unit)?>(null) }
 
@@ -401,6 +404,41 @@ fun ReaderScreen(
                         }
                     }
 
+                    val twoFingerScrollModifier = if (state.activeTool != AnnotTool.NONE && zoomScale <= 1.05f) {
+                        Modifier.pointerInput(listState) {
+                            awaitEachGesture {
+                                var multiTouchActive = false
+                                var prevCentroidY: Float? = null
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val pressed = event.changes.filter { it.pressed }
+                                        if (pressed.isEmpty()) break
+                                        if (pressed.size >= 2) {
+                                            multiTouchActive = true
+                                            isTwoFingerPaging = true
+                                            val cy = pressed.map { it.position.y }.average().toFloat()
+                                            prevCentroidY?.let { prev ->
+                                                listState.dispatchRawDelta(-(cy - prev))
+                                            }
+                                            prevCentroidY = cy
+                                            event.changes.forEach { it.consume() }
+                                        } else if (multiTouchActive) {
+                                            prevCentroidY = null
+                                            event.changes.forEach { it.consume() }
+                                        } else {
+                                            prevCentroidY = null
+                                        }
+                                    }
+                                } finally {
+                                    if (multiTouchActive) isTwoFingerPaging = false
+                                }
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
+
                     LazyColumn(
                         state = listState,
                         userScrollEnabled = zoomScale <= 1.05f && state.activeTool == AnnotTool.NONE && state.selectedAnnotation == null && !isHandleDragging,
@@ -409,7 +447,7 @@ fun ReaderScreen(
                             top = contentTopPadding,
                             bottom = contentBottomPadding,
                         ),
-                        modifier = pageZoomModifier,
+                        modifier = pageZoomModifier.then(twoFingerScrollModifier),
                     ) {
                         items(state.pageCount, key = { it }) { pageIdx ->
                             ReaderPageItem(
@@ -417,6 +455,7 @@ fun ReaderScreen(
                                 state = state,
                                 viewModel = viewModel,
                                 inlineEditAnnotObjNum = inlineFreeTextSession?.takeIf { it.pageIndex == pageIdx }?.existing?.objNum,
+                                isTwoFingerPaging = isTwoFingerPaging,
                                 onTapPlaceNote = { p, pt -> pendingNotePlacement = p to pt },
                                 onTapPlaceFreeText = { p, pt ->
                                     inlineFreeTextSession = InlineFreeTextSession(
@@ -500,12 +539,65 @@ fun ReaderScreen(
                     } else {
                         LayoutDirection.Ltr
                     }
+                    val latestIsRtl by rememberUpdatedState(state.readingDirection == ReadingDirection.RTL)
+                    val latestPageCount by rememberUpdatedState(state.pageCount)
+                    val twoFingerPagerModifier = if (state.activeTool != AnnotTool.NONE && zoomScale <= 1.05f) {
+                        Modifier.pointerInput(pagerState) {
+                            awaitEachGesture {
+                                var multiTouchActive = false
+                                var prevCentroidX: Float? = null
+                                var totalDragX = 0f
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val pressed = event.changes.filter { it.pressed }
+                                        if (pressed.isEmpty()) break
+                                        if (pressed.size >= 2) {
+                                            multiTouchActive = true
+                                            isTwoFingerPaging = true
+                                            val cx = pressed.map { it.position.x }.average().toFloat()
+                                            prevCentroidX?.let { prev ->
+                                                val dx = cx - prev
+                                                totalDragX += dx
+                                                val dirSign = if (latestIsRtl) 1f else -1f
+                                                pagerState.dispatchRawDelta(dx * dirSign)
+                                            }
+                                            prevCentroidX = cx
+                                            event.changes.forEach { it.consume() }
+                                        } else if (multiTouchActive) {
+                                            prevCentroidX = null
+                                            event.changes.forEach { it.consume() }
+                                        } else {
+                                            prevCentroidX = null
+                                        }
+                                    }
+                                } finally {
+                                    if (multiTouchActive) {
+                                        val dirSign = if (latestIsRtl) 1f else -1f
+                                        val offset = pagerState.currentPageOffsetFraction
+                                        val target = when {
+                                            offset > 0.16f -> pagerState.currentPage + 1
+                                            offset < -0.16f -> pagerState.currentPage - 1
+                                            totalDragX * dirSign > 80f -> pagerState.currentPage + 1
+                                            totalDragX * dirSign < -80f -> pagerState.currentPage - 1
+                                            else -> pagerState.currentPage
+                                        }.coerceIn(0, (latestPageCount - 1).coerceAtLeast(0))
+                                        scope.launch { pagerState.animateScrollToPage(target) }
+                                        isTwoFingerPaging = false
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
+
                     CompositionLocalProvider(LocalLayoutDirection provides layoutDir) {
                         HorizontalPager(
                             state = pagerState,
                             beyondViewportPageCount = 1,
                             userScrollEnabled = zoomScale <= 1.05f && state.activeTool == AnnotTool.NONE && state.selectedAnnotation == null && !isHandleDragging,
-                            modifier = pageZoomModifier,
+                            modifier = pageZoomModifier.then(twoFingerPagerModifier),
                         ) { pageIdx ->
                             Box(
                                 modifier = Modifier
@@ -518,6 +610,7 @@ fun ReaderScreen(
                                     state = state,
                                     viewModel = viewModel,
                                     inlineEditAnnotObjNum = inlineFreeTextSession?.takeIf { it.pageIndex == pageIdx }?.existing?.objNum,
+                                    isTwoFingerPaging = isTwoFingerPaging,
                                     onTapPlaceNote = { p, pt -> pendingNotePlacement = p to pt },
                                     onTapPlaceFreeText = { p, pt ->
                                         inlineFreeTextSession = InlineFreeTextSession(
@@ -597,8 +690,6 @@ fun ReaderScreen(
                 if (state.annotateMode) {
                     AnnotateTopBar(
                         activeTool = state.activeTool,
-                        canUndo = state.canUndo,
-                        canRedo = state.canRedo,
                         saveStatus = state.saveStatus,
                         onDone = {
                             pendingSelection = null
@@ -607,8 +698,6 @@ fun ReaderScreen(
                             noteTargetRef = null
                             viewModel.discardAnnotateMode()
                         },
-                        onUndo = viewModel::undo,
-                        onRedo = viewModel::redo,
                         onSaveNow = {
                             pendingSelection = null
                             inlineFreeTextSession = null
@@ -847,10 +936,14 @@ fun ReaderScreen(
                 AnnotateBottomDock(
                     activeTool = state.activeTool,
                     activeStyle = state.activeToolStyle,
+                    canUndo = state.canUndo,
+                    canRedo = state.canRedo,
                     eraserMode = state.annotationPrefs.eraserMode,
                     eraserRadiusPt = state.annotationPrefs.eraserRadiusPt,
                     onSelectTool = viewModel::setActiveTool,
                     onUpdateStyle = viewModel::updateActiveToolStyle,
+                    onUndo = viewModel::undo,
+                    onRedo = viewModel::redo,
                     onSetEraserMode = viewModel::setEraserMode,
                     onSetEraserRadius = viewModel::setEraserRadiusPt,
                 )
@@ -935,6 +1028,7 @@ private fun ReaderPageItem(
     state: ReaderUiState,
     viewModel: ReaderViewModel,
     inlineEditAnnotObjNum: Int?,
+    isTwoFingerPaging: Boolean,
     onTapPlaceNote: (Int, NormalizedPoint) -> Unit,
     onTapPlaceFreeText: (Int, NormalizedPoint) -> Unit,
     onTextSelected: (PendingTextSelection) -> Unit,
@@ -973,6 +1067,7 @@ private fun ReaderPageItem(
             pendingOverlays = state.pendingOverlaysByPage[pageIndex].orEmpty(),
             selectedAnnotation = state.selectedAnnotation,
             activeTextSelection = activeTextSelection,
+            isTwoFingerPaging = isTwoFingerPaging,
             hiddenAnnotObjNum = state.hiddenAnnotObjNum,
             inlineEditAnnotObjNum = inlineEditAnnotObjNum,
             getCachedCleanBitmap = viewModel::getCachedCleanBitmap,

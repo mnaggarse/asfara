@@ -110,6 +110,7 @@ fun ReaderPageView(
     pendingOverlays: List<PendingPageOverlay>,
     selectedAnnotation: PdfAnnotation?,
     activeTextSelection: PendingTextSelection?,
+    isTwoFingerPaging: Boolean = false,
     hiddenAnnotObjNum: Int?,
     inlineEditAnnotObjNum: Int?,
     getCachedCleanBitmap: (Int, Int, Int) -> Bitmap?,
@@ -195,6 +196,7 @@ fun ReaderPageView(
     val latestOnDismissSelection by rememberUpdatedState(onDismissSelection)
     val latestActiveTextSelection by rememberUpdatedState(activeTextSelection)
     val latestActiveTool by rememberUpdatedState(activeTool)
+    val latestTwoFingerPaging by rememberUpdatedState(isTwoFingerPaging)
     val latestOnCommitInk by rememberUpdatedState(onCommitInk)
     val latestOnCommitShape by rememberUpdatedState(onCommitShape)
 
@@ -203,6 +205,15 @@ fun ReaderPageView(
         draftLineStart = null
         draftLineEnd = null
         draftStrokes = null
+    }
+
+    LaunchedEffect(isTwoFingerPaging) {
+        if (isTwoFingerPaging) {
+            liveInkPoints.clear()
+            liveEraserPoints.clear()
+            liveShapeStart = null
+            liveShapeEnd = null
+        }
     }
 
     BoxWithConstraints(
@@ -555,7 +566,7 @@ fun ReaderPageView(
                                 },
                                 onDragEnd = {
                                     val pts = liveInkPoints.toList()
-                                    if (pts.isNotEmpty()) {
+                                    if (!latestTwoFingerPaging && pts.isNotEmpty()) {
                                         val minX = pts.minOf { it.x }
                                         val maxX = pts.maxOf { it.x }
                                         val minY = pts.minOf { it.y }
@@ -593,7 +604,7 @@ fun ReaderPageView(
                                     val s = liveShapeStart
                                     val e = liveShapeEnd
                                     val type = activeTool.toAnnotationType()
-                                    if (s != null && e != null && type != null && hypot(e.x - s.x, e.y - s.y) > 0.01f) {
+                                    if (!latestTwoFingerPaging && s != null && e != null && type != null && hypot(e.x - s.x, e.y - s.y) > 0.01f) {
                                         val bounds = NormalizedRect(min(s.x, e.x), min(s.y, e.y), max(s.x, e.x), max(s.y, e.y))
                                         if (type.isLineLike) {
                                             latestOnCommitShape(pageIndex, type, bounds, s, e)
@@ -638,7 +649,7 @@ fun ReaderPageView(
                                 onDragEnd = {
                                     val pts = liveEraserPoints.toList()
                                     liveEraserPoints.clear()
-                                    if (pts.isNotEmpty()) {
+                                    if (!latestTwoFingerPaging && pts.isNotEmpty()) {
                                         val c = latestCrop
                                         val visW = (latestDims.widthPt * c.width).coerceAtLeast(1f)
                                         val visH = (latestDims.heightPt * c.height).coerceAtLeast(1f)
