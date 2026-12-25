@@ -181,10 +181,126 @@ val SageDarkColors = darkColorScheme(
     surfaceContainerHighest = Color(0xFF313631),
 )
 
+// Plum Berry (Classic cloth-bound burgundy literary palette)
+val PlumLightColors = lightColorScheme(
+    primary = Color(0xFF7D3456),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFFFD8E6),
+    onPrimaryContainer = Color(0xFF33051C),
+    secondary = Color(0xFF6B535D),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFF5D8E3),
+    onSecondaryContainer = Color(0xFF25121B),
+    tertiary = Color(0xFF78543B),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFFFDCC4),
+    onTertiaryContainer = Color(0xFF2C1606),
+    background = Color(0xFFFBF5F7),
+    onBackground = Color(0xFF21191C),
+    surface = Color(0xFFFBF5F7),
+    onSurface = Color(0xFF21191C),
+    surfaceVariant = Color(0xFFEEE0E5),
+    onSurfaceVariant = Color(0xFF4F4348),
+    outline = Color(0xFF817378),
+    outlineVariant = Color(0xFFD2C1C7),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF6EEF1),
+    surfaceContainer = Color(0xFFF0E7EB),
+    surfaceContainerHigh = Color(0xFFEAE1E5),
+    surfaceContainerHighest = Color(0xFFE4DBDF),
+)
+
+val PlumDarkColors = darkColorScheme(
+    primary = Color(0xFFF4B2CC),
+    onPrimary = Color(0xFF4D102E),
+    primaryContainer = Color(0xFF642140),
+    onPrimaryContainer = Color(0xFFFFD8E6),
+    secondary = Color(0xFFD8BCC7),
+    onSecondary = Color(0xFF3B2730),
+    secondaryContainer = Color(0xFF533D46),
+    onSecondaryContainer = Color(0xFFF5D8E3),
+    tertiary = Color(0xFFE9BA9A),
+    onTertiary = Color(0xFF452712),
+    tertiaryContainer = Color(0xFF5F3D26),
+    onTertiaryContainer = Color(0xFFFFDCC4),
+    background = Color(0xFF181114),
+    onBackground = Color(0xFFECE0E4),
+    surface = Color(0xFF181114),
+    onSurface = Color(0xFFECE0E4),
+    surfaceVariant = Color(0xFF4F4348),
+    onSurfaceVariant = Color(0xFFD2C1C7),
+    outline = Color(0xFF9B8C92),
+    outlineVariant = Color(0xFF4F4348),
+    surfaceContainerLowest = Color(0xFF120C0E),
+    surfaceContainerLow = Color(0xFF21191C),
+    surfaceContainer = Color(0xFF251D20),
+    surfaceContainerHigh = Color(0xFF30272B),
+    surfaceContainerHighest = Color(0xFF3B3236),
+)
+
+// Ocean Teal (Calm coastal teal palette)
+val TealLightColors = lightColorScheme(
+    primary = Color(0xFF006874),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFA2EEFA),
+    onPrimaryContainer = Color(0xFF001F24),
+    secondary = Color(0xFF486367),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFCBE7EC),
+    onSecondaryContainer = Color(0xFF051F23),
+    tertiary = Color(0xFF525D7E),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFDCE1FF),
+    onTertiaryContainer = Color(0xFF0E1A37),
+    background = Color(0xFFF3F9FA),
+    onBackground = Color(0xFF161D1E),
+    surface = Color(0xFFF3F9FA),
+    onSurface = Color(0xFF161D1E),
+    surfaceVariant = Color(0xFFD8E5E7),
+    onSurfaceVariant = Color(0xFF3E494B),
+    outline = Color(0xFF6E797B),
+    outlineVariant = Color(0xFFBCC9CB),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFEDF4F5),
+    surfaceContainer = Color(0xFFE7EFF0),
+    surfaceContainerHigh = Color(0xFFE1E9EA),
+    surfaceContainerHighest = Color(0xFFDBE3E4),
+)
+
+val TealDarkColors = darkColorScheme(
+    primary = Color(0xFF7AD3E0),
+    onPrimary = Color(0xFF00363D),
+    primaryContainer = Color(0xFF004F58),
+    onPrimaryContainer = Color(0xFFA2EEFA),
+    secondary = Color(0xFFB0CBD0),
+    onSecondary = Color(0xFF1A3438),
+    secondaryContainer = Color(0xFF314B4F),
+    onSecondaryContainer = Color(0xFFCBE7EC),
+    tertiary = Color(0xFFBBC5EB),
+    onTertiary = Color(0xFF242F4D),
+    tertiaryContainer = Color(0xFF3A4565),
+    onTertiaryContainer = Color(0xFFDCE1FF),
+    background = Color(0xFF0E1415),
+    onBackground = Color(0xFFDDE4E5),
+    surface = Color(0xFF0E1415),
+    onSurface = Color(0xFFDDE4E5),
+    surfaceVariant = Color(0xFF3E494B),
+    onSurfaceVariant = Color(0xFFBCC9CB),
+    outline = Color(0xFF889395),
+    outlineVariant = Color(0xFF3E494B),
+    surfaceContainerLowest = Color(0xFF090F10),
+    surfaceContainerLow = Color(0xFF161D1E),
+    surfaceContainer = Color(0xFF1B2223),
+    surfaceContainerHigh = Color(0xFF252C2D),
+    surfaceContainerHighest = Color(0xFF303738),
+)
+
 fun paletteColorScheme(preset: PalettePreset, dark: Boolean): ColorScheme = when (preset) {
     PalettePreset.WARM_LITERARY -> if (dark) WarmDarkColors else WarmLightColors
     PalettePreset.SLATE_INDIGO -> if (dark) SlateDarkColors else SlateLightColors
     PalettePreset.FOREST_SAGE -> if (dark) SageDarkColors else SageLightColors
+    PalettePreset.PLUM_BERRY -> if (dark) PlumDarkColors else PlumLightColors
+    PalettePreset.OCEAN_TEAL -> if (dark) TealDarkColors else TealLightColors
 }
 
 fun ColorScheme.asOled(): ColorScheme = copy(

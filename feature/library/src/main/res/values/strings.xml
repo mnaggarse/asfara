@@ -56,4 +56,13 @@
     <string name="lib_pages_short">%1$d p</string>
     <string name="lib_search">Search</string>
     <string name="lib_book_cover_tag">Book</string>
+    <string name="lib_page_number">Page %1$d</string>
+    <string name="lib_view_and_filter">View &amp; filter</string>
+    <string name="lib_menu_view">View</string>
+    <string name="lib_menu_filter">Filter</string>
+    <string name="lib_add_to_favorites">Add to favorites</string>
+    <string name="lib_remove_from_favorites">Remove from favorites</string>
+    <string name="lib_search_results_count">Results (%1$d)</string>
+    <string name="lib_search_all_books">All books (%1$d)</string>
+    <string name="lib_back">Back</string>
 </resources>

@@ -484,4 +484,35 @@ object KotobyIcons {
             stroked(2f) { moveTo(6f, 9f); lineTo(12f, 15f); lineTo(18f, 9f) }
         }
     }
+
+    val Tune: ImageVector by lazy {
+        vec("Tune") {
+            stroked(1.9f) {
+                moveTo(4f, 7f); lineTo(13f, 7f)
+                moveTo(17f, 7f); lineTo(20f, 7f)
+                moveTo(13f, 7f); arcToRelative(2f, 2f, 0f, true, false, 4f, 0f); arcToRelative(2f, 2f, 0f, true, false, -4f, 0f)
+                moveTo(4f, 17f); lineTo(7f, 17f)
+                moveTo(11f, 17f); lineTo(20f, 17f)
+                moveTo(7f, 17f); arcToRelative(2f, 2f, 0f, true, false, 4f, 0f); arcToRelative(2f, 2f, 0f, true, false, -4f, 0f)
+            }
+        }
+    }
+
+    val Globe: ImageVector by lazy {
+        vec("Globe") {
+            stroked(1.8f) {
+                moveTo(12f, 3f)
+                arcToRelative(9f, 9f, 0f, true, false, 0f, 18f)
+                arcToRelative(9f, 9f, 0f, true, false, 0f, -18f)
+                moveTo(3.5f, 9f); lineTo(20.5f, 9f)
+                moveTo(3.5f, 15f); lineTo(20.5f, 15f)
+                moveTo(12f, 3f)
+                curveTo(14.8f, 6f, 15.5f, 9f, 15.5f, 12f)
+                curveTo(15.5f, 15f, 14.8f, 18f, 12f, 21f)
+                curveTo(9.2f, 18f, 8.5f, 15f, 8.5f, 12f)
+                curveTo(8.5f, 9f, 9.2f, 6f, 12f, 3f)
+                close()
+            }
+        }
+    }
 }

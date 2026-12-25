@@ -12,39 +12,26 @@ import com.mnaggarse.kotoby.core.model.PageScrollMode
 import com.mnaggarse.kotoby.core.model.PalettePreset
 import com.mnaggarse.kotoby.core.model.ReadingDirection
 import com.mnaggarse.kotoby.core.model.ThemeMode
-import com.mnaggarse.kotoby.core.readerengine.PdfEngineManager
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
-    val cacheSizeBytes: Long = 0L,
 )
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
-    private val pdfEngineManager: PdfEngineManager,
 ) : ViewModel() {
 
-    private val cacheBytes = MutableStateFlow(pdfEngineManager.getCacheSizeBytes())
-
-    val uiState: StateFlow<SettingsUiState> = combine(
-        settingsRepository.settings,
-        cacheBytes,
-    ) { settings, bytes ->
-        SettingsUiState(settings = settings, cacheSizeBytes = bytes)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
-
-    fun refreshCacheSize() {
-        cacheBytes.value = pdfEngineManager.getCacheSizeBytes()
-    }
+    val uiState: StateFlow<SettingsUiState> = settingsRepository.settings
+        .map { SettingsUiState(settings = it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
 
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { settingsRepository.setThemeMode(mode) }
@@ -96,11 +83,5 @@ class SettingsViewModel @Inject constructor(
 
     fun setVolumeKeysPaging(enabled: Boolean) {
         viewModelScope.launch { settingsRepository.setVolumeKeysPaging(enabled) }
-    }
-
-    suspend fun clearCache(): Long {
-        val freed = pdfEngineManager.clearTemporaryCache()
-        cacheBytes.value = pdfEngineManager.getCacheSizeBytes()
-        return freed
     }
 }

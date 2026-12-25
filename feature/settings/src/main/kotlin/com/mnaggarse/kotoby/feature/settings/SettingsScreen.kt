@@ -3,10 +3,10 @@
 package com.mnaggarse.kotoby.feature.settings
 
 import android.os.Build
-import android.text.format.Formatter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,37 +19,32 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumFlexibleTopAppBar
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedListItem
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,17 +52,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mnaggarse.kotoby.core.designsystem.icons.KotobyIcons
+import com.mnaggarse.kotoby.core.designsystem.theme.PlumLightColors
 import com.mnaggarse.kotoby.core.designsystem.theme.SageLightColors
 import com.mnaggarse.kotoby.core.designsystem.theme.SlateLightColors
+import com.mnaggarse.kotoby.core.designsystem.theme.TealLightColors
 import com.mnaggarse.kotoby.core.designsystem.theme.WarmLightColors
 import com.mnaggarse.kotoby.core.model.AppLanguage
 import com.mnaggarse.kotoby.core.model.PageColorMode
@@ -75,7 +73,6 @@ import com.mnaggarse.kotoby.core.model.PageScrollMode
 import com.mnaggarse.kotoby.core.model.PalettePreset
 import com.mnaggarse.kotoby.core.model.ReadingDirection
 import com.mnaggarse.kotoby.core.model.ThemeMode
-import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(
@@ -84,12 +81,9 @@ fun SettingsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val settings = state.settings
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val snackbarHostState = remember { SnackbarHostState() }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var showLicenses by rememberSaveable { mutableStateOf(false) }
-    var languageMenuExpanded by remember { mutableStateOf(false) }
+    var showLanguageSheet by rememberSaveable { mutableStateOf(false) }
 
     val segmentedColors = ListItemDefaults.segmentedColors(
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -101,11 +95,8 @@ fun SettingsScreen(
         checkedContentColor = MaterialTheme.colorScheme.onPrimary,
     )
 
-    LaunchedEffect(Unit) { viewModel.refreshCacheSize() }
-
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             MediumFlexibleTopAppBar(
                 title = {
@@ -184,12 +175,15 @@ fun SettingsScreen(
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         SegmentedListItem(
-                            checked = settings.dynamicColor,
-                            onCheckedChange = viewModel::setDynamicColor,
+                            onClick = { viewModel.setDynamicColor(!settings.dynamicColor) },
                             shapes = ListItemDefaults.segmentedShapes(index = idx++, count = appearanceCount),
                             colors = segmentedColors,
                             supportingContent = { Text(stringResource(R.string.set_dynamic_color_desc)) },
                             trailingContent = { Switch(checked = settings.dynamicColor, onCheckedChange = null) },
+                            modifier = Modifier.semantics {
+                                role = Role.Switch
+                                toggleableState = ToggleableState(settings.dynamicColor)
+                            },
                         ) {
                             Text(stringResource(R.string.set_dynamic_color))
                         }
@@ -201,8 +195,10 @@ fun SettingsScreen(
                         supportingContent = {
                             Spacer(Modifier.height(8.dp))
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
                             ) {
                                 PaletteSwatchItem(
                                     label = stringResource(R.string.set_palette_warm),
@@ -222,6 +218,18 @@ fun SettingsScreen(
                                     selected = settings.palettePreset == PalettePreset.FOREST_SAGE,
                                     onClick = { viewModel.setPalettePreset(PalettePreset.FOREST_SAGE) },
                                 )
+                                PaletteSwatchItem(
+                                    label = stringResource(R.string.set_palette_plum),
+                                    color = PlumLightColors.primary,
+                                    selected = settings.palettePreset == PalettePreset.PLUM_BERRY,
+                                    onClick = { viewModel.setPalettePreset(PalettePreset.PLUM_BERRY) },
+                                )
+                                PaletteSwatchItem(
+                                    label = stringResource(R.string.set_palette_teal),
+                                    color = TealLightColors.primary,
+                                    selected = settings.palettePreset == PalettePreset.OCEAN_TEAL,
+                                    onClick = { viewModel.setPalettePreset(PalettePreset.OCEAN_TEAL) },
+                                )
                             }
                         },
                     ) {
@@ -230,7 +238,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Language section (single select dropdown inside a segmented card)
+            // Language section (opens a native modal bottom sheet picker)
             item {
                 SectionHeader(stringResource(R.string.set_section_language))
                 val currentLangLabel = stringResource(
@@ -241,56 +249,23 @@ fun SettingsScreen(
                     },
                 )
                 SegmentedListItem(
-                    onClick = { languageMenuExpanded = true },
+                    onClick = { showLanguageSheet = true },
                     shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
                     colors = segmentedColors,
+                    leadingContent = {
+                        Icon(
+                            imageVector = KotobyIcons.Globe,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    },
+                    supportingContent = { Text(currentLangLabel) },
                     trailingContent = {
-                        Box {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                shape = MaterialTheme.shapes.medium,
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = currentLangLabel,
-                                        style = MaterialTheme.typography.labelLargeEmphasized,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Icon(
-                                        imageVector = KotobyIcons.ChevronDown,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                            DropdownMenu(
-                                expanded = languageMenuExpanded,
-                                onDismissRequest = { languageMenuExpanded = false },
-                            ) {
-                                AppLanguage.entries.forEach { lang ->
-                                    val label = when (lang) {
-                                        AppLanguage.SYSTEM -> R.string.set_lang_system
-                                        AppLanguage.ARABIC -> R.string.set_lang_ar
-                                        AppLanguage.ENGLISH -> R.string.set_lang_en
-                                    }
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(label)) },
-                                        trailingIcon = if (settings.language == lang) {
-                                            { Icon(KotobyIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
-                                        } else null,
-                                        onClick = {
-                                            viewModel.setLanguage(lang)
-                                            languageMenuExpanded = false
-                                        },
-                                    )
-                                }
-                            }
-                        }
+                        Icon(
+                            imageVector = KotobyIcons.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     },
                 ) {
                     Text(stringResource(R.string.set_section_language))
@@ -438,20 +413,26 @@ fun SettingsScreen(
                     ) { Text(stringResource(R.string.set_page_color)) }
 
                     SegmentedListItem(
-                        checked = settings.defaultAutoCrop,
-                        onCheckedChange = viewModel::setDefaultAutoCrop,
+                        onClick = { viewModel.setDefaultAutoCrop(!settings.defaultAutoCrop) },
                         shapes = ListItemDefaults.segmentedShapes(index = 1, count = 3),
                         colors = segmentedColors,
                         supportingContent = { Text(stringResource(R.string.set_auto_crop_desc)) },
                         trailingContent = { Switch(checked = settings.defaultAutoCrop, onCheckedChange = null) },
+                        modifier = Modifier.semantics {
+                            role = Role.Switch
+                            toggleableState = ToggleableState(settings.defaultAutoCrop)
+                        },
                     ) { Text(stringResource(R.string.set_auto_crop)) }
 
                     SegmentedListItem(
-                        checked = settings.defaultInvertImages,
-                        onCheckedChange = viewModel::setDefaultInvertImages,
+                        onClick = { viewModel.setDefaultInvertImages(!settings.defaultInvertImages) },
                         shapes = ListItemDefaults.segmentedShapes(index = 2, count = 3),
                         colors = segmentedColors,
                         trailingContent = { Switch(checked = settings.defaultInvertImages, onCheckedChange = null) },
+                        modifier = Modifier.semantics {
+                            role = Role.Switch
+                            toggleableState = ToggleableState(settings.defaultInvertImages)
+                        },
                     ) { Text(stringResource(R.string.set_invert_images)) }
                 }
             }
@@ -461,49 +442,26 @@ fun SettingsScreen(
                 SectionHeader(stringResource(R.string.set_section_controls))
                 Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
                     SegmentedListItem(
-                        checked = settings.keepScreenOn,
-                        onCheckedChange = viewModel::setKeepScreenOn,
+                        onClick = { viewModel.setKeepScreenOn(!settings.keepScreenOn) },
                         shapes = ListItemDefaults.segmentedShapes(index = 0, count = 2),
                         colors = segmentedColors,
                         trailingContent = { Switch(checked = settings.keepScreenOn, onCheckedChange = null) },
+                        modifier = Modifier.semantics {
+                            role = Role.Switch
+                            toggleableState = ToggleableState(settings.keepScreenOn)
+                        },
                     ) { Text(stringResource(R.string.set_keep_screen_on)) }
 
                     SegmentedListItem(
-                        checked = settings.volumeKeysPaging,
-                        onCheckedChange = viewModel::setVolumeKeysPaging,
+                        onClick = { viewModel.setVolumeKeysPaging(!settings.volumeKeysPaging) },
                         shapes = ListItemDefaults.segmentedShapes(index = 1, count = 2),
                         colors = segmentedColors,
                         trailingContent = { Switch(checked = settings.volumeKeysPaging, onCheckedChange = null) },
+                        modifier = Modifier.semantics {
+                            role = Role.Switch
+                            toggleableState = ToggleableState(settings.volumeKeysPaging)
+                        },
                     ) { Text(stringResource(R.string.set_volume_keys)) }
-                }
-            }
-
-            // Storage & Cache
-            item {
-                SectionHeader(stringResource(R.string.set_section_storage))
-                val formatted = Formatter.formatShortFileSize(context, state.cacheSizeBytes)
-                SegmentedListItem(
-                    shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
-                    colors = segmentedColors,
-                    supportingContent = { Text(stringResource(R.string.set_cache_size, formatted)) },
-                    trailingContent = {
-                        FilledTonalButton(
-                            onClick = {
-                                scope.launch {
-                                    val freed = viewModel.clearCache()
-                                    val freedStr = Formatter.formatShortFileSize(context, freed)
-                                    snackbarHostState.showSnackbar(
-                                        context.getString(R.string.set_cache_cleared, freedStr),
-                                    )
-                                }
-                            },
-                            shapes = ButtonDefaults.shapes(),
-                        ) {
-                            Text(stringResource(R.string.set_clear_cache))
-                        }
-                    },
-                ) {
-                    Text(stringResource(R.string.set_cache_title))
                 }
             }
 
@@ -532,6 +490,17 @@ fun SettingsScreen(
         }
     }
 
+    if (showLanguageSheet) {
+        LanguagePickerSheet(
+            selected = settings.language,
+            onSelect = { lang ->
+                viewModel.setLanguage(lang)
+                showLanguageSheet = false
+            },
+            onDismiss = { showLanguageSheet = false },
+        )
+    }
+
     if (showLicenses) {
         AlertDialog(
             onDismissRequest = { showLicenses = false },
@@ -543,6 +512,83 @@ fun SettingsScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun LanguagePickerSheet(
+    selected: AppLanguage,
+    onSelect: (AppLanguage) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(horizontal = 4.dp),
+            ) {
+                Icon(
+                    imageVector = KotobyIcons.Globe,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = stringResource(R.string.set_lang_picker_title),
+                    style = MaterialTheme.typography.titleLargeEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                val languages = AppLanguage.entries
+                languages.forEachIndexed { index, lang ->
+                    val isSelected = selected == lang
+                    val (labelRes, descRes) = when (lang) {
+                        AppLanguage.SYSTEM -> R.string.set_lang_system to R.string.set_lang_system_desc
+                        AppLanguage.ARABIC -> R.string.set_lang_ar to R.string.set_lang_ar_desc
+                        AppLanguage.ENGLISH -> R.string.set_lang_en to R.string.set_lang_en_desc
+                    }
+                    SegmentedListItem(
+                        onClick = { onSelect(lang) },
+                        shapes = ListItemDefaults.segmentedShapes(index = index, count = languages.size),
+                        colors = ListItemDefaults.segmentedColors(
+                            containerColor = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer
+                            },
+                        ),
+                        supportingContent = { Text(stringResource(descRes)) },
+                        trailingContent = {
+                            RadioButton(selected = isSelected, onClick = null)
+                        },
+                        modifier = Modifier.semantics { role = Role.RadioButton },
+                    ) {
+                        Text(
+                            text = stringResource(labelRes),
+                            style = if (isSelected) {
+                                MaterialTheme.typography.titleMediumEmphasized
+                            } else {
+                                MaterialTheme.typography.bodyLarge
+                            },
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
     }
 }
 

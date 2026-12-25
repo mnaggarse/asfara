@@ -56,4 +56,13 @@
     <string name="lib_pages_short">%1$d ص</string>
     <string name="lib_search">بحث</string>
     <string name="lib_book_cover_tag">كتاب</string>
+    <string name="lib_page_number">صفحة %1$d</string>
+    <string name="lib_view_and_filter">العرض والتصفية</string>
+    <string name="lib_menu_view">طريقة العرض</string>
+    <string name="lib_menu_filter">التصفية</string>
+    <string name="lib_add_to_favorites">إضافة إلى المفضلة</string>
+    <string name="lib_remove_from_favorites">إزالة من المفضلة</string>
+    <string name="lib_search_results_count">النتائج (%1$d)</string>
+    <string name="lib_search_all_books">كل الكتب (%1$d)</string>
+    <string name="lib_back">رجوع</string>
 </resources>

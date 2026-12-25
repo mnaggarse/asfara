@@ -15,6 +15,8 @@ enum class PalettePreset {
     WARM_LITERARY,
     SLATE_INDIGO,
     FOREST_SAGE,
+    PLUM_BERRY,
+    OCEAN_TEAL,
 }
 
 @Serializable
