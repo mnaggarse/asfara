@@ -287,9 +287,13 @@ fun NavigationPanelSheet(
                                             color = MaterialTheme.colorScheme.primary,
                                         )
                                     },
-                                    modifier = Modifier.padding(start = (item.level.coerceAtMost(4) * 16).dp),
                                 ) {
-                                    Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = item.title,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(start = (item.level.coerceAtMost(4) * 16).dp),
+                                    )
                                 }
                             }
                         }

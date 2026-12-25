@@ -743,9 +743,9 @@ fun ReaderScreen(
                                         },
                                     )
                                 }
-                                IconButton(onClick = { showSearchSheet = true }, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(40.dp)) {
-                                    Icon(KotobyIcons.Search, contentDescription = stringResource(R.string.rdr_search))
-                                }
+                                // IconButton(onClick = { showSearchSheet = true }, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(40.dp)) {
+                                //     Icon(KotobyIcons.Search, contentDescription = stringResource(R.string.rdr_search))
+                                // }
                                 IconButton(onClick = viewModel::toggleBookmarkCurrentPage, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(40.dp)) {
                                     Icon(
                                         imageVector = if (state.isCurrentPageBookmarked) KotobyIcons.BookmarkFilled else KotobyIcons.Bookmark,

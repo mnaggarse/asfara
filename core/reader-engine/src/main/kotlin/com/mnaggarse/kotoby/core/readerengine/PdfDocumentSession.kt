@@ -458,7 +458,8 @@ class PdfDocumentSession internal constructor(
             val res = p.sendCommand(StProtocol.CMD_REQ_OUTLINE)
             if (res.result != StProtocol.RES_OK) return@withContext emptyList()
             val result = mutableListOf<PdfOutlineItem>()
-            var idx = 0
+            // EraPdfBridge::processOutline prepends a leading dummy IntItem(0) before outline entries.
+            var idx = if (res.items.firstOrNull() is StProtocol.DataItem.IntItem) 1 else 0
             while (idx + 2 < res.items.size) {
                 val words = res.items[idx] as? StProtocol.DataItem.WordsItem ?: break
                 val kind = words.w0
@@ -478,7 +479,7 @@ class PdfDocumentSession internal constructor(
                         idx += 2 // skip x, y floats
                     }
                 }
-                if (title.isNotBlank() && pageNo >= 0) {
+                if (title.isNotBlank() && pageNo in 0 until pageCountInternal) {
                     result.add(PdfOutlineItem(level = level, title = title, pageIndex = pageNo, uri = uri))
                 }
             }

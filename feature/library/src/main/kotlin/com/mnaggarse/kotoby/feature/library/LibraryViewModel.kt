@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class LibraryUiState(
+    val isLoading: Boolean = true,
     val allBooks: List<Book> = emptyList(),
     val visibleBooks: List<Book> = emptyList(),
     val heroBook: Book? = null,
@@ -102,6 +103,7 @@ class LibraryViewModel @Inject constructor(
             .maxByOrNull { it.lastOpenedAtEpochMs!! }
 
         LibraryUiState(
+            isLoading = false,
             allBooks = books,
             visibleBooks = filtered,
             heroBook = hero,

@@ -387,7 +387,9 @@ fun LibraryScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            if (state.allBooks.isEmpty() && !state.isImporting) {
+            if (state.isLoading) {
+                Box(modifier = Modifier.fillMaxSize())
+            } else if (state.allBooks.isEmpty() && !state.isImporting) {
                 KotobyEmptyState(
                     icon = KotobyIcons.Book,
                     title = stringResource(R.string.lib_empty_title),
