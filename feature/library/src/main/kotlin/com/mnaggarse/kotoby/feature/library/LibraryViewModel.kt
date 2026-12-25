@@ -3,6 +3,7 @@ package com.mnaggarse.kotoby.feature.library
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mnaggarse.kotoby.core.database.repository.LibraryRepository
@@ -16,12 +17,15 @@ import com.mnaggarse.kotoby.core.model.ViewMode
 import com.mnaggarse.kotoby.core.readerengine.PdfEngineManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -39,7 +43,6 @@ data class LibraryUiState(
     val searchQuery: String = "",
     val isImporting: Boolean = false,
     val importingCount: Int = 0,
-    val readingCount: Int = 0,
 )
 
 sealed interface LibraryEvent {
@@ -47,9 +50,23 @@ sealed interface LibraryEvent {
     data class OpenBook(val bookId: Long) : LibraryEvent
 }
 
+internal fun normalizeArabicForSearch(input: String): String {
+    val sb = StringBuilder(input.length)
+    for (ch in input.lowercase()) {
+        when (ch) {
+            in '\u064B'..'\u065F', '\u0670', '\u0640' -> continue
+            '\u0622', '\u0623', '\u0625', '\u0671' -> sb.append('\u0627')
+            '\u0629' -> sb.append('\u0647')
+            '\u0649' -> sb.append('\u064A')
+            else -> sb.append(ch)
+        }
+    }
+    return sb.toString()
+}
+
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
-    @ApplicationContext private val context: Context,
+    @param:ApplicationContext private val context: Context,
     private val libraryRepository: LibraryRepository,
     private val settingsRepository: SettingsRepository,
     private val pdfEngineManager: PdfEngineManager,
@@ -59,38 +76,47 @@ class LibraryViewModel @Inject constructor(
     private val activeFilter = MutableStateFlow(BookFilter.ALL)
     private val activeCollectionId = MutableStateFlow<Long?>(null)
     private val importingCount = MutableStateFlow(0)
+    private var verifyJob: Job? = null
+    private var lastVerifyElapsedMs: Long = 0L
 
     private val _events = MutableSharedFlow<LibraryEvent>(extraBufferCapacity = 4)
     val events = _events.asSharedFlow()
 
+    private val displayPrefs = settingsRepository.settings
+        .map { it.viewMode to it.sortOption }
+        .distinctUntilChanged()
+
     val uiState: StateFlow<LibraryUiState> = combine(
         libraryRepository.observeBooks(),
         libraryRepository.observeCollections(),
-        settingsRepository.settings,
+        displayPrefs,
         searchQuery,
         combine(activeFilter, activeCollectionId, importingCount) { f, c, i -> Triple(f, c, i) },
-    ) { books, collections, settings, query, (filter, colId, importing) ->
+    ) { books, collections, (viewMode, sortOption), query, (filter, colId, importing) ->
+        val normQuery = normalizeArabicForSearch(query.trim())
         val filtered = books
             .asSequence()
             .filter { book ->
-                when {
-                    colId != null -> colId in book.collectionIds
-                    filter == BookFilter.ALL -> true
-                    filter == BookFilter.READING -> book.status == BookStatus.READING
-                    filter == BookFilter.FINISHED -> book.status == BookStatus.FINISHED
-                    filter == BookFilter.UNREAD -> book.status == BookStatus.UNREAD
-                    filter == BookFilter.FAVORITES -> book.isFavorite
-                    else -> true
+                if (colId != null) {
+                    colId in book.collectionIds
+                } else {
+                    when (filter) {
+                        BookFilter.ALL -> true
+                        BookFilter.READING -> book.status == BookStatus.READING
+                        BookFilter.FINISHED -> book.status == BookStatus.FINISHED
+                        BookFilter.UNREAD -> book.status == BookStatus.UNREAD
+                        BookFilter.FAVORITES -> book.isFavorite
+                    }
                 }
             }
             .filter { book ->
-                if (query.isBlank()) true
-                else book.title.contains(query.trim(), ignoreCase = true) ||
-                    book.author.contains(query.trim(), ignoreCase = true)
+                if (normQuery.isEmpty()) true
+                else normalizeArabicForSearch(book.title).contains(normQuery) ||
+                    normalizeArabicForSearch(book.author).contains(normQuery)
             }
             .toList()
             .let { list ->
-                when (settings.sortOption) {
+                when (sortOption) {
                     SortOption.RECENT -> list.sortedByDescending { it.lastOpenedAtEpochMs ?: it.addedAtEpochMs }
                     SortOption.TITLE -> list.sortedBy { it.title.lowercase() }
                     SortOption.PROGRESS -> list.sortedByDescending { it.progress }
@@ -108,19 +134,24 @@ class LibraryViewModel @Inject constructor(
             visibleBooks = filtered,
             heroBook = hero,
             collections = collections,
-            viewMode = settings.viewMode,
-            sortOption = settings.sortOption,
+            viewMode = viewMode,
+            sortOption = sortOption,
             activeFilter = filter,
             activeCollectionId = colId,
             searchQuery = query,
             isImporting = importing > 0,
             importingCount = importing,
-            readingCount = books.count { it.status == BookStatus.READING },
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryUiState())
 
-    fun verifyLibraryFiles() {
-        viewModelScope.launch {
+    fun verifyLibraryFiles(force: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && (verifyJob?.isActive == true || (lastVerifyElapsedMs > 0L && now - lastVerifyElapsedMs < VERIFY_COOLDOWN_MS))) {
+            return
+        }
+        verifyJob?.cancel()
+        lastVerifyElapsedMs = now
+        verifyJob = viewModelScope.launch {
             val pruned = libraryRepository.pruneMissingBooks()
             if (pruned > 0) {
                 _events.tryEmit(LibraryEvent.PrunedMissingBooks(pruned))
@@ -152,12 +183,12 @@ class LibraryViewModel @Inject constructor(
                         coverPath = info.coverPath,
                         fileSizeBytes = info.fileSizeBytes,
                     )
-                    if (firstBookId == null) firstBookId = id
+                    if (firstBookId == null && id > 0L) firstBookId = id
                 }
             } finally {
                 importingCount.value = (importingCount.value - uris.size).coerceAtLeast(0)
             }
-            if (openFirst && firstBookId != null) {
+            if (openFirst && firstBookId != null && firstBookId > 0L) {
                 _events.tryEmit(LibraryEvent.OpenBook(firstBookId))
             }
         }
@@ -179,6 +210,11 @@ class LibraryViewModel @Inject constructor(
     fun selectCollection(collectionId: Long?) {
         activeCollectionId.value = collectionId
         if (collectionId != null) activeFilter.value = BookFilter.ALL
+    }
+
+    fun clearActiveFilterOrCollection() {
+        activeCollectionId.value = null
+        activeFilter.value = BookFilter.ALL
     }
 
     fun setSearchQuery(query: String) {
@@ -210,5 +246,9 @@ class LibraryViewModel @Inject constructor(
 
     fun setBookInCollection(bookId: Long, collectionId: Long, included: Boolean) {
         viewModelScope.launch { libraryRepository.setBookInCollection(bookId, collectionId, included) }
+    }
+
+    companion object {
+        private const val VERIFY_COOLDOWN_MS = 15_000L
     }
 }

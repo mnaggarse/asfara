@@ -3,6 +3,7 @@
 package com.mnaggarse.kotoby.feature.settings
 
 import android.os.Build
+import android.text.format.Formatter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,6 +39,8 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,15 +49,19 @@ import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -63,8 +70,12 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mnaggarse.kotoby.core.designsystem.icons.KotobyIcons
 import com.mnaggarse.kotoby.core.designsystem.theme.PlumLightColors
@@ -86,10 +97,36 @@ fun SettingsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val settings = state.settings
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var showLicenses by rememberSaveable { mutableStateOf(false) }
     var showLanguageSheet by rememberSaveable { mutableStateOf(false) }
     var showAuthorDialog by rememberSaveable { mutableStateOf(false) }
+    val versionName = remember(context) {
+        runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull().orEmpty().ifBlank { "1.0.0" }
+    }
+    val dynamicColorActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && settings.dynamicColor
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshCacheSize()
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.events.collect { event ->
+            when (event) {
+                is SettingsEvent.CacheCleared -> {
+                    val formatted = Formatter.formatShortFileSize(context, event.freedBytes)
+                    snackbarHostState.showSnackbar(
+                        context.getString(R.string.set_cache_cleared, formatted),
+                    )
+                }
+            }
+        }
+    }
 
     val segmentedColors = ListItemDefaults.segmentedColors(
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -103,6 +140,7 @@ fun SettingsScreen(
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             MediumFlexibleTopAppBar(
                 title = {
@@ -168,8 +206,9 @@ fun SettingsScreen(
                                         Text(
                                             text = stringResource(label),
                                             style = MaterialTheme.typography.labelMedium,
-                                            maxLines = 1,
-                                            softWrap = false,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center,
                                         )
                                     }
                                 }
@@ -199,43 +238,57 @@ fun SettingsScreen(
                         shapes = ListItemDefaults.segmentedShapes(index = idx, count = appearanceCount),
                         colors = segmentedColors,
                         supportingContent = {
-                            Spacer(Modifier.height(8.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                            ) {
-                                PaletteSwatchItem(
-                                    label = stringResource(R.string.set_palette_warm),
-                                    color = WarmLightColors.primary,
-                                    selected = settings.palettePreset == PalettePreset.WARM_LITERARY,
-                                    onClick = { viewModel.setPalettePreset(PalettePreset.WARM_LITERARY) },
-                                )
-                                PaletteSwatchItem(
-                                    label = stringResource(R.string.set_palette_slate),
-                                    color = SlateLightColors.primary,
-                                    selected = settings.palettePreset == PalettePreset.SLATE_INDIGO,
-                                    onClick = { viewModel.setPalettePreset(PalettePreset.SLATE_INDIGO) },
-                                )
-                                PaletteSwatchItem(
-                                    label = stringResource(R.string.set_palette_sage),
-                                    color = SageLightColors.primary,
-                                    selected = settings.palettePreset == PalettePreset.FOREST_SAGE,
-                                    onClick = { viewModel.setPalettePreset(PalettePreset.FOREST_SAGE) },
-                                )
-                                PaletteSwatchItem(
-                                    label = stringResource(R.string.set_palette_plum),
-                                    color = PlumLightColors.primary,
-                                    selected = settings.palettePreset == PalettePreset.PLUM_BERRY,
-                                    onClick = { viewModel.setPalettePreset(PalettePreset.PLUM_BERRY) },
-                                )
-                                PaletteSwatchItem(
-                                    label = stringResource(R.string.set_palette_teal),
-                                    color = TealLightColors.primary,
-                                    selected = settings.palettePreset == PalettePreset.OCEAN_TEAL,
-                                    onClick = { viewModel.setPalettePreset(PalettePreset.OCEAN_TEAL) },
-                                )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (dynamicColorActive) {
+                                    Text(
+                                        text = stringResource(R.string.set_palette_dynamic_hint),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .alpha(if (dynamicColorActive) 0.42f else 1f)
+                                        .horizontalScroll(rememberScrollState()),
+                                ) {
+                                    PaletteSwatchItem(
+                                        label = stringResource(R.string.set_palette_warm),
+                                        color = WarmLightColors.primary,
+                                        selected = settings.palettePreset == PalettePreset.WARM_LITERARY,
+                                        enabled = !dynamicColorActive,
+                                        onClick = { viewModel.setPalettePreset(PalettePreset.WARM_LITERARY) },
+                                    )
+                                    PaletteSwatchItem(
+                                        label = stringResource(R.string.set_palette_slate),
+                                        color = SlateLightColors.primary,
+                                        selected = settings.palettePreset == PalettePreset.SLATE_INDIGO,
+                                        enabled = !dynamicColorActive,
+                                        onClick = { viewModel.setPalettePreset(PalettePreset.SLATE_INDIGO) },
+                                    )
+                                    PaletteSwatchItem(
+                                        label = stringResource(R.string.set_palette_sage),
+                                        color = SageLightColors.primary,
+                                        selected = settings.palettePreset == PalettePreset.FOREST_SAGE,
+                                        enabled = !dynamicColorActive,
+                                        onClick = { viewModel.setPalettePreset(PalettePreset.FOREST_SAGE) },
+                                    )
+                                    PaletteSwatchItem(
+                                        label = stringResource(R.string.set_palette_plum),
+                                        color = PlumLightColors.primary,
+                                        selected = settings.palettePreset == PalettePreset.PLUM_BERRY,
+                                        enabled = !dynamicColorActive,
+                                        onClick = { viewModel.setPalettePreset(PalettePreset.PLUM_BERRY) },
+                                    )
+                                    PaletteSwatchItem(
+                                        label = stringResource(R.string.set_palette_teal),
+                                        color = TealLightColors.primary,
+                                        selected = settings.palettePreset == PalettePreset.OCEAN_TEAL,
+                                        enabled = !dynamicColorActive,
+                                        onClick = { viewModel.setPalettePreset(PalettePreset.OCEAN_TEAL) },
+                                    )
+                                }
                             }
                         },
                     ) {
@@ -345,8 +398,9 @@ fun SettingsScreen(
                                 ) {
                                     Text(
                                         text = stringResource(R.string.set_dir_rtl),
-                                        maxLines = 1,
-                                        softWrap = false,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
                                     )
                                 }
                                 ToggleButton(
@@ -360,8 +414,9 @@ fun SettingsScreen(
                                 ) {
                                     Text(
                                         text = stringResource(R.string.set_dir_ltr),
-                                        maxLines = 1,
-                                        softWrap = false,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
                                     )
                                 }
                             }
@@ -446,29 +501,46 @@ fun SettingsScreen(
             // Screen & controls section
             item {
                 SectionHeader(stringResource(R.string.set_section_controls))
-                Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                    SegmentedListItem(
-                        onClick = { viewModel.setKeepScreenOn(!settings.keepScreenOn) },
-                        shapes = ListItemDefaults.segmentedShapes(index = 0, count = 2),
-                        colors = segmentedColors,
-                        trailingContent = { Switch(checked = settings.keepScreenOn, onCheckedChange = null) },
-                        modifier = Modifier.semantics {
-                            role = Role.Switch
-                            toggleableState = ToggleableState(settings.keepScreenOn)
-                        },
-                    ) { Text(stringResource(R.string.set_keep_screen_on)) }
+                SegmentedListItem(
+                    onClick = { viewModel.setKeepScreenOn(!settings.keepScreenOn) },
+                    shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
+                    colors = segmentedColors,
+                    trailingContent = { Switch(checked = settings.keepScreenOn, onCheckedChange = null) },
+                    modifier = Modifier.semantics {
+                        role = Role.Switch
+                        toggleableState = ToggleableState(settings.keepScreenOn)
+                    },
+                ) { Text(stringResource(R.string.set_keep_screen_on)) }
+            }
 
-                    SegmentedListItem(
-                        onClick = { viewModel.setVolumeKeysPaging(!settings.volumeKeysPaging) },
-                        shapes = ListItemDefaults.segmentedShapes(index = 1, count = 2),
-                        colors = segmentedColors,
-                        trailingContent = { Switch(checked = settings.volumeKeysPaging, onCheckedChange = null) },
-                        modifier = Modifier.semantics {
-                            role = Role.Switch
-                            toggleableState = ToggleableState(settings.volumeKeysPaging)
-                        },
-                    ) { Text(stringResource(R.string.set_volume_keys)) }
+            // Storage & cache section
+            item {
+                SectionHeader(stringResource(R.string.set_section_storage))
+                val formattedCache = if (state.cacheSizeBytes > 0L) {
+                    Formatter.formatShortFileSize(context, state.cacheSizeBytes)
+                } else {
+                    stringResource(R.string.set_cache_empty)
                 }
+                SegmentedListItem(
+                    shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
+                    colors = segmentedColors,
+                    leadingContent = {
+                        Icon(
+                            imageVector = KotobyIcons.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    },
+                    supportingContent = { Text(formattedCache) },
+                    trailingContent = {
+                        TextButton(
+                            onClick = viewModel::clearTemporaryCache,
+                            enabled = state.cacheSizeBytes > 0L && !state.isClearingCache,
+                        ) {
+                            Text(stringResource(R.string.set_clear_cache))
+                        }
+                    },
+                ) { Text(stringResource(R.string.set_cache_title)) }
             }
 
             // Annotations section
@@ -504,7 +576,7 @@ fun SettingsScreen(
                         shapes = ListItemDefaults.segmentedShapes(index = 0, count = 2),
                         colors = segmentedColors,
                     ) {
-                        Text(stringResource(R.string.set_version))
+                        Text(stringResource(R.string.set_version, versionName))
                     }
                     SegmentedListItem(
                         onClick = { showLicenses = true },
@@ -548,7 +620,7 @@ fun SettingsScreen(
                     )
                     OutlinedTextField(
                         value = authorDraft,
-                        onValueChange = { authorDraft = it },
+                        onValueChange = { authorDraft = it.take(64) },
                         placeholder = { Text(stringResource(R.string.set_annot_author_hint)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -680,13 +752,14 @@ private fun PaletteSwatchItem(
     label: String,
     color: Color,
     selected: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Box(
         modifier = Modifier
             .size(48.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .semantics {
                 contentDescription = label
                 role = Role.RadioButton

@@ -1,7 +1,6 @@
 package com.mnaggarse.kotoby.core.designsystem.theme
 
 import androidx.compose.material3.Typography
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -39,18 +38,13 @@ val KotobyTypography = Typography(
     headlineLargeEmphasized = BaseTypography.headlineLargeEmphasized.copy(fontFamily = IbmPlexSansArabic, fontWeight = FontWeight.Bold),
     headlineMediumEmphasized = BaseTypography.headlineMediumEmphasized.copy(fontFamily = IbmPlexSansArabic, fontWeight = FontWeight.Bold),
     headlineSmallEmphasized = BaseTypography.headlineSmallEmphasized.copy(fontFamily = IbmPlexSansArabic, fontWeight = FontWeight.SemiBold),
-    titleLargeEmphasized = BaseTypography.titleLargeEmphasized.copy(fontFamily = IbmPlexSansArabic, fontWeight = FontWeight.Bold),
-    titleMediumEmphasized = BaseTypography.titleMediumEmphasized.copy(fontFamily = IbmPlexSansArabic, fontWeight = FontWeight.SemiBold),
+    titleLargeEmphasized = BaseTypography.titleLargeEmphasized.copy(fontFamily = IbmPlexSansArabic, fontWeight = FontWeight.Bold, lineHeight = 30.sp),
+    titleMediumEmphasized = BaseTypography.titleMediumEmphasized.copy(fontFamily = IbmPlexSansArabic, fontWeight = FontWeight.SemiBold, lineHeight = 26.sp),
     titleSmallEmphasized = BaseTypography.titleSmallEmphasized.copy(fontFamily = IbmPlexSansArabic, fontWeight = FontWeight.SemiBold),
-    bodyLargeEmphasized = BaseTypography.bodyLargeEmphasized.copy(fontFamily = IbmPlexSansArabic, fontWeight = FontWeight.Medium),
-    bodyMediumEmphasized = BaseTypography.bodyMediumEmphasized.copy(fontFamily = IbmPlexSansArabic, fontWeight = FontWeight.Medium),
+    bodyLargeEmphasized = BaseTypography.bodyLargeEmphasized.copy(fontFamily = IbmPlexSansArabic, fontWeight = FontWeight.Medium, lineHeight = 26.sp),
+    bodyMediumEmphasized = BaseTypography.bodyMediumEmphasized.copy(fontFamily = IbmPlexSansArabic, fontWeight = FontWeight.Medium, lineHeight = 22.sp),
     bodySmallEmphasized = BaseTypography.bodySmallEmphasized.copy(fontFamily = IbmPlexSansArabic, fontWeight = FontWeight.Medium),
     labelLargeEmphasized = BaseTypography.labelLargeEmphasized.copy(fontFamily = IbmPlexSansArabic, fontWeight = FontWeight.Bold),
     labelMediumEmphasized = BaseTypography.labelMediumEmphasized.copy(fontFamily = IbmPlexSansArabic, fontWeight = FontWeight.SemiBold),
     labelSmallEmphasized = BaseTypography.labelSmallEmphasized.copy(fontFamily = IbmPlexSansArabic, fontWeight = FontWeight.SemiBold),
-)
-
-val ReflowBodyStyle = TextStyle(
-    fontFamily = IbmPlexSansArabic,
-    fontWeight = FontWeight.Normal,
 )

@@ -1,5 +1,6 @@
 package com.mnaggarse.kotoby.core.designsystem.theme
 
+import android.app.Activity
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialExpressiveTheme
@@ -7,7 +8,10 @@ import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import com.mnaggarse.kotoby.core.model.PalettePreset
 import com.mnaggarse.kotoby.core.model.ThemeMode
 
@@ -34,6 +38,15 @@ fun KotobyTheme(
         else -> paletteColorScheme(palettePreset, useDark)
     }
     val colorScheme = if (isOled && useDark) baseScheme.asOled() else baseScheme
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !useDark
+            controller.isAppearanceLightNavigationBars = !useDark
+        }
+    }
 
     MaterialExpressiveTheme(
         colorScheme = colorScheme,

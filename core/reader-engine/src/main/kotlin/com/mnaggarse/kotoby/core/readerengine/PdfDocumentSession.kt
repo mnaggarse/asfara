@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.system.Os
+import android.util.LruCache
 import com.mnaggarse.kotoby.core.model.AnnotCreateRequest
 import com.mnaggarse.kotoby.core.model.AnnotUpdateRequest
 import com.mnaggarse.kotoby.core.model.AnnotationType
@@ -23,13 +25,15 @@ import com.mnaggarse.kotoby.core.model.TextHitbox
 import com.mnaggarse.kotoby.core.readerengine.ipc.EraPdfProcess
 import com.mnaggarse.kotoby.core.readerengine.ipc.StProtocol
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import kotlin.math.abs
 
 /**
@@ -49,7 +53,7 @@ class PdfDocumentSession internal constructor(
     private var pageCountInternal: Int = 0
     private val dimsCache = HashMap<Int, PageDimensions>()
     private val smartCropCache = HashMap<Int, NormalizedRect>()
-    private val textCache = HashMap<Int, List<TextHitbox>>()
+    private val textCache = LruCache<Int, List<TextHitbox>>(32)
     private var activeTheme: ReaderThemeConfig = ReaderThemeConfig()
     private var loadedPages = HashSet<Int>()
 
@@ -317,6 +321,8 @@ class PdfDocumentSession internal constructor(
                 ),
             )
             if (res.result != StProtocol.RES_OK) return@withContext null
+            loadedPages.add(pageIndex)
+            evictDistantPagesLocked(p, pageIndex)
             val bytes = (res.items.firstOrNull() as? StProtocol.DataItem.BytesItem)?.bytes ?: return@withContext null
             if (bytes.size != w * h * 4) return@withContext null
             Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
@@ -488,10 +494,10 @@ class PdfDocumentSession internal constructor(
     }
 
     suspend fun getPageTextHitboxes(pageIndex: Int): List<TextHitbox> = mutex.withLock {
-        textCache[pageIndex]?.let { return@withLock it }
+        textCache.get(pageIndex)?.let { return@withLock it }
         withContext(Dispatchers.IO) {
             val list = fetchTextHitboxesLocked(ensureProcess(), pageIndex)
-            textCache[pageIndex] = list
+            textCache.put(pageIndex, list)
             list
         }
     }
@@ -510,7 +516,7 @@ class PdfDocumentSession internal constructor(
                 add(pageCountInternal / 2)
             }.distinct()
             for (page in candidates) {
-                val boxes = textCache[page] ?: fetchTextHitboxesLocked(p, page).also { textCache[page] = it }
+                val boxes = textCache.get(page) ?: fetchTextHitboxesLocked(p, page).also { textCache.put(page, it) }
                 if (boxes.any { box -> box.text.any { ch -> !ch.isWhitespace() } }) {
                     return@withContext true
                 }
@@ -541,29 +547,31 @@ class PdfDocumentSession internal constructor(
         return list
     }
 
-    suspend fun searchDocument(query: String, maxResults: Int = 80): List<SearchHit> = mutex.withLock {
-        val q = normalizeArabicSearch(query.trim())
-        if (q.isEmpty()) return@withLock emptyList()
-        withContext(Dispatchers.IO) {
-            val p = ensureProcess()
-            val hits = mutableListOf<SearchHit>()
-            for (page in 0 until pageCountInternal) {
-                if (hits.size >= maxResults) break
-                val boxes = textCache[page] ?: fetchTextHitboxesLocked(p, page).also { textCache[page] = it }
-                if (boxes.isEmpty()) continue
-                val full = buildString { boxes.forEach { append(it.text) } }
-                val normFull = normalizeArabicSearch(full)
-                var pos = normFull.indexOf(q)
-                while (pos >= 0 && hits.size < maxResults) {
-                    val start = (pos - 32).coerceAtLeast(0)
-                    val end = (pos + q.length + 48).coerceAtMost(full.length)
-                    val preview = full.substring(start, end).replace('\n', ' ').trim()
-                    hits.add(SearchHit(pageIndex = page, preview = preview, query = query))
-                    pos = normFull.indexOf(q, pos + q.length)
-                }
+    suspend fun searchDocument(query: String, maxResults: Int = 80): List<SearchHit> {
+        val (q, _) = normalizeArabicSearchWithMap(query.trim())
+        if (q.isEmpty()) return emptyList()
+        val hits = mutableListOf<SearchHit>()
+        val totalPages = pageCountInternal
+        for (page in 0 until totalPages) {
+            currentCoroutineContext().ensureActive()
+            if (hits.size >= maxResults) break
+            // Acquire mutex only per page so rendering, cropping, and saving are never blocked for the whole search.
+            val boxes = getPageTextHitboxes(page)
+            if (boxes.isEmpty()) continue
+            val full = buildString { boxes.forEach { append(it.text) } }
+            val (normFull, origIndices) = normalizeArabicSearchWithMap(full)
+            var pos = normFull.indexOf(q)
+            while (pos >= 0 && hits.size < maxResults) {
+                val origMatchStart = origIndices.getOrElse(pos) { 0 }
+                val origMatchEnd = origIndices.getOrElse((pos + q.length - 1).coerceAtLeast(pos)) { full.lastIndex } + 1
+                val start = (origMatchStart - 32).coerceAtLeast(0)
+                val end = (origMatchEnd + 48).coerceAtMost(full.length)
+                val preview = full.substring(start, end).replace('\n', ' ').trim()
+                hits.add(SearchHit(pageIndex = page, preview = preview, query = query))
+                pos = normFull.indexOf(q, pos + q.length)
             }
-            hits
         }
+        return hits
     }
 
     suspend fun extractReflowParagraphs(pageIndex: Int): List<ReflowParagraph> {
@@ -608,7 +616,7 @@ class PdfDocumentSession internal constructor(
         val medianH = lines.map { it.first }.sorted()[lines.size / 2]
         return lines.map { (h, text) ->
             val isHeading = medianH > 0f && h > medianH * 1.25f && text.length < 90
-            val isRtl = text.any { ch -> ch in '\u0600'..'\u06FF' || ch in '\uFE70'..'\uFEFC' }
+            val isRtl = isFirstStrongCharRtl(text)
             ReflowParagraph(text = text, isHeading = isHeading, isRtl = isRtl)
         }
     }
@@ -677,16 +685,15 @@ class PdfDocumentSession internal constructor(
                 val strokes = mutableListOf<List<NormalizedPoint>>()
                 if (inkArr.isNotEmpty()) {
                     var k = 0
-                    val sCount = inkArr[k++].toInt()
+                    val sCount = inkArr[k++].toInt().coerceIn(0, MAX_DECODED_STROKES)
                     repeat(sCount) {
                         if (k >= inkArr.size) return@repeat
-                        val pCount = inkArr[k++].toInt()
+                        val maxPairs = (inkArr.size - k - 1) / 2
+                        val pCount = inkArr[k++].toInt().coerceIn(0, maxPairs)
                         val pts = mutableListOf<NormalizedPoint>()
                         repeat(pCount) {
-                            if (k + 1 < inkArr.size) {
-                                pts.add(NormalizedPoint(inkArr[k], inkArr[k + 1]))
-                                k += 2
-                            }
+                            pts.add(NormalizedPoint(inkArr[k], inkArr[k + 1]))
+                            k += 2
                         }
                         if (pts.isNotEmpty()) strokes.add(pts)
                     }
@@ -729,18 +736,17 @@ class PdfDocumentSession internal constructor(
         if (arr.size < 4) return emptyList()
         val strokes = mutableListOf<EraseMaskStroke>()
         var k = 0
-        val sCount = arr[k++].toInt()
+        val sCount = arr[k++].toInt().coerceIn(0, MAX_DECODED_STROKES)
         repeat(sCount) {
             if (k + 2 >= arr.size) return strokes
             val rx = arr[k++]
             val ry = arr[k++]
-            val pCount = arr[k++].toInt()
+            val maxPairs = (arr.size - k - 1) / 2
+            val pCount = arr[k++].toInt().coerceIn(0, maxPairs)
             val pts = mutableListOf<NormalizedPoint>()
             repeat(pCount) {
-                if (k + 1 < arr.size) {
-                    pts.add(NormalizedPoint(arr[k], arr[k + 1]))
-                    k += 2
-                }
+                pts.add(NormalizedPoint(arr[k], arr[k + 1]))
+                k += 2
             }
             if (pts.isNotEmpty()) strokes.add(EraseMaskStroke(rx, ry, pts))
         }
@@ -929,38 +935,49 @@ class PdfDocumentSession internal constructor(
      */
     suspend fun saveToOriginalUri(preferIncremental: Boolean = true): SaveResult = mutex.withLock {
         withContext(Dispatchers.IO) {
-            val outFile = writeToTempFileLocked(preferIncremental)
+            val outFile = writeToTempFileLocked(preferIncremental, clearDirty = true)
                 ?: return@withContext SaveResult.Error("Failed to serialize PDF")
             val (savedFile, incremental) = outFile
 
-            val writeResult = writeFileToUri(savedFile, sourceUri)
-            if (writeResult is SaveResult.Saved) {
-                // Swap working copy cleanly and reload process to stay aligned with saved xref offsets.
-                runCatching {
-                    savedFile.copyTo(workingFile, overwrite = true)
-                    savedFile.delete()
+            try {
+                val writeResult = writeFileToUri(savedFile, sourceUri)
+                if (writeResult is SaveResult.Saved) {
+                    // Swap working copy cleanly and reload process to stay aligned with saved xref offsets.
+                    val copyError = runCatching {
+                        savedFile.copyTo(workingFile, overwrite = true)
+                    }.exceptionOrNull()
+                    if (copyError != null) {
+                        return@withContext SaveResult.Error(copyError.message ?: "Failed to update working copy")
+                    }
+                    val reopenErr = startAndOpenInternal()
+                    if (reopenErr != null) {
+                        return@withContext SaveResult.Error("Saved to file, but reload failed: $reopenErr")
+                    }
+                    SaveResult.Saved(incremental)
+                } else {
+                    writeResult
                 }
-                startAndOpenInternal()
-                SaveResult.Saved(incremental)
-            } else {
-                savedFile.delete()
-                writeResult
+            } finally {
+                runCatching { savedFile.delete() }
             }
         }
     }
 
     suspend fun saveCopyToUri(destUri: Uri): SaveResult = mutex.withLock {
         withContext(Dispatchers.IO) {
-            val outFile = writeToTempFileLocked(preferIncremental = true)
+            val outFile = writeToTempFileLocked(preferIncremental = true, clearDirty = false)
                 ?: return@withContext SaveResult.Error("Failed to serialize PDF")
             val (savedFile, incremental) = outFile
-            val writeResult = writeFileToUri(savedFile, destUri)
-            savedFile.delete()
-            if (writeResult is SaveResult.Saved) SaveResult.Saved(incremental) else writeResult
+            try {
+                val writeResult = writeFileToUri(savedFile, destUri)
+                if (writeResult is SaveResult.Saved) SaveResult.Saved(incremental) else writeResult
+            } finally {
+                runCatching { savedFile.delete() }
+            }
         }
     }
 
-    private fun writeToTempFileLocked(preferIncremental: Boolean): Pair<File, Boolean>? {
+    private fun writeToTempFileLocked(preferIncremental: Boolean, clearDirty: Boolean): Pair<File, Boolean>? {
         val p = ensureProcess()
         val tempSave = File(workingFile.parentFile, "${workingFile.nameWithoutExtension}_save_${System.nanoTime()}.pdf")
         return try {
@@ -971,6 +988,7 @@ class PdfDocumentSession internal constructor(
                 listOf(
                     StProtocol.DataItem.cString(tempSave.absolutePath),
                     StProtocol.DataItem.IntItem(if (preferIncremental) 1 else 0),
+                    StProtocol.DataItem.IntItem(if (clearDirty) 1 else 0),
                 ),
             )
             if (res.result != StProtocol.RES_OK || !tempSave.exists() || tempSave.length() < 64L) {
@@ -988,6 +1006,46 @@ class PdfDocumentSession internal constructor(
 
     private fun writeFileToUri(file: File, targetUri: Uri): SaveResult {
         return try {
+            if (targetUri.scheme == "file") {
+                val path = targetUri.path ?: return SaveResult.Error("Invalid destination path")
+                val dest = File(path)
+                val sibling = File(dest.parentFile, ".${dest.name}.tmp_${System.nanoTime()}")
+                try {
+                    FileOutputStream(sibling).use { os ->
+                        file.inputStream().use { input -> input.copyTo(os, bufferSize = 64 * 1024) }
+                        os.flush()
+                        os.fd.sync()
+                    }
+                    if (!sibling.renameTo(dest)) {
+                        sibling.copyTo(dest, overwrite = true)
+                    }
+                } finally {
+                    if (sibling.exists()) runCatching { sibling.delete() }
+                }
+                return SaveResult.Saved(incremental = true)
+            }
+
+            // Prefer "rw" + ftruncate after full write & sync so mid-write I/O errors do not
+            // truncate the user's original SAF document to 0 bytes beforehand.
+            val pfd = runCatching { context.contentResolver.openFileDescriptor(targetUri, "rw") }.getOrElse { e ->
+                if (e is SecurityException || e is UnsupportedOperationException) {
+                    return SaveResult.ReadOnlyNeedsCopy
+                }
+                null
+            }
+            if (pfd != null) {
+                pfd.use { fd ->
+                    FileOutputStream(fd.fileDescriptor).use { os ->
+                        val expectedLen = file.length()
+                        file.inputStream().use { input -> input.copyTo(os, bufferSize = 64 * 1024) }
+                        os.flush()
+                        Os.ftruncate(fd.fileDescriptor, expectedLen)
+                        fd.fileDescriptor.sync()
+                    }
+                }
+                return SaveResult.Saved(incremental = true)
+            }
+
             val out = context.contentResolver.openOutputStream(targetUri, "rwt")
                 ?: context.contentResolver.openOutputStream(targetUri, "wt")
                 ?: return SaveResult.ReadOnlyNeedsCopy
@@ -1015,12 +1073,14 @@ class PdfDocumentSession internal constructor(
         passwordChars = null
         dimsCache.clear()
         smartCropCache.clear()
-        textCache.clear()
+        textCache.evictAll()
         loadedPages.clear()
         runCatching { workingFile.delete() }
     }
 
     companion object {
+        private const val MAX_DECODED_STROKES = 10_000
+
         private fun intRgbToFloat(rgb: Int): FloatArray = floatArrayOf(
             ((rgb shr 16) and 0xFF) / 255f,
             ((rgb shr 8) and 0xFF) / 255f,
@@ -1034,18 +1094,44 @@ class PdfDocumentSession internal constructor(
             return (ri shl 16) or (gi shl 8) or bi
         }
 
-        private fun normalizeArabicSearch(input: String): String {
+        private fun normalizeArabicSearchWithMap(input: String): Pair<String, IntArray> {
             val sb = StringBuilder(input.length)
-            for (ch in input.lowercase()) {
+            val indexMap = IntArray(input.length)
+            var outLen = 0
+            for (i in input.indices) {
+                val ch = input[i].lowercaseChar()
                 when (ch) {
                     in '\u064B'..'\u065F', '\u0670', '\u0640' -> continue // Strip tashkeel & tatweel
-                    '\u0622', '\u0623', '\u0625', '\u0671' -> sb.append('\u0627') // Normalize Alef forms
-                    '\u0629' -> sb.append('\u0647') // Teh Marbuta -> Heh for flexible match
-                    '\u0649' -> sb.append('\u064A') // Alef Maksura -> Yeh
-                    else -> sb.append(ch)
+                    '\u0622', '\u0623', '\u0625', '\u0671' -> {
+                        sb.append('\u0627')
+                        indexMap[outLen++] = i
+                    }
+                    '\u0629' -> {
+                        sb.append('\u0647')
+                        indexMap[outLen++] = i
+                    }
+                    '\u0649' -> {
+                        sb.append('\u064A')
+                        indexMap[outLen++] = i
+                    }
+                    else -> {
+                        sb.append(ch)
+                        indexMap[outLen++] = i
+                    }
                 }
             }
-            return sb.toString()
+            return sb.toString() to indexMap.copyOf(outLen)
+        }
+
+        private fun isFirstStrongCharRtl(text: String): Boolean {
+            for (ch in text) {
+                if (ch in '\u0600'..'\u06FF' || ch in '\u0750'..'\u077F' ||
+                    ch in '\u08A0'..'\u08FF' || ch in '\uFB50'..'\uFDFF' ||
+                    ch in '\uFE70'..'\uFEFC' || ch in '\u0590'..'\u05FF'
+                ) return true
+                if (ch in 'A'..'Z' || ch in 'a'..'z' || ch in '\u00C0'..'\u024F') return false
+            }
+            return false
         }
     }
 }

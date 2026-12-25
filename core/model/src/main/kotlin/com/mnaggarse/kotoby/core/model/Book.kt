@@ -65,7 +65,6 @@ data class Book(
     val status: BookStatus
         get() = when {
             pageCount > 0 && currentPage >= pageCount - 1 -> BookStatus.FINISHED
-            lastOpenedAtEpochMs != null && currentPage >= 0 && progress > 0f -> BookStatus.READING
             lastOpenedAtEpochMs != null -> BookStatus.READING
             else -> BookStatus.UNREAD
         }

@@ -7,8 +7,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.view.KeyEvent
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -23,21 +23,17 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -57,22 +53,16 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.BottomAppBarDefaults
-import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconToggleButton
-import androidx.compose.material3.FlexibleBottomAppBar
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderState
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -96,12 +86,9 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -127,14 +114,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mnaggarse.kotoby.core.designsystem.components.KotobyEmptyState
 import com.mnaggarse.kotoby.core.designsystem.components.KotobyLoadingOverlay
 import com.mnaggarse.kotoby.core.designsystem.icons.KotobyIcons
-import com.mnaggarse.kotoby.core.designsystem.theme.AnnotationColorSwatches
 import com.mnaggarse.kotoby.core.model.AnnotTool
 import com.mnaggarse.kotoby.core.model.AnnotationType
 import com.mnaggarse.kotoby.core.model.NormalizedPoint
 import com.mnaggarse.kotoby.core.model.NormalizedRect
 import com.mnaggarse.kotoby.core.model.PageDimensions
 import com.mnaggarse.kotoby.core.model.PageScrollMode
-import com.mnaggarse.kotoby.core.model.PdfAnnotation
 import com.mnaggarse.kotoby.core.model.ReadingDirection
 import com.mnaggarse.kotoby.core.model.ToolStyle
 import kotlinx.coroutines.Job
@@ -153,11 +138,11 @@ fun ReaderScreen(
     val activity = context as? Activity
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val focusRequester = remember { FocusRequester() }
 
     var showDisplayMenu by remember { mutableStateOf(false) }
     var showNavSheet by rememberSaveable { mutableStateOf(false) }
     var showSearchSheet by rememberSaveable { mutableStateOf(false) }
+    var showDiscardConfirm by rememberSaveable { mutableStateOf(false) }
 
     var pendingNotePlacement by remember { mutableStateOf<Pair<Int, NormalizedPoint>?>(null) }
     var pendingSelection by remember { mutableStateOf<PendingTextSelection?>(null) }
@@ -255,7 +240,11 @@ fun ReaderScreen(
                     snackbarHostState.showSnackbar(context.getString(R.string.rdr_saved_copy))
                 }
                 is ReaderEvent.ShowMessage -> snackbarHostState.showSnackbar(ev.message)
-                is ReaderEvent.JumpToPage -> Unit
+                is ReaderEvent.JumpToPage -> {
+                    zoomScale = 1f
+                    panOffsetX = 0f
+                    panOffsetY = 0f
+                }
             }
         }
     }
@@ -264,8 +253,20 @@ fun ReaderScreen(
         pendingSelection = null
     }
 
-    LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
+    val requestExitAnnotate: () -> Unit = {
+        if (state.canUndo) {
+            showDiscardConfirm = true
+        } else {
+            pendingSelection = null
+            inlineFreeTextSession = null
+            pendingNotePlacement = null
+            noteTargetRef = null
+            viewModel.discardAnnotateMode()
+        }
+    }
+
+    BackHandler(enabled = state.annotateMode) {
+        requestExitAnnotate()
     }
 
     val backdropColor = Color(state.themeConfig.effectiveBgRgb or 0xFF000000.toInt())
@@ -274,23 +275,7 @@ fun ReaderScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(backdropColor)
-            .focusRequester(focusRequester)
-            .focusable()
-            .onKeyEvent { event ->
-                if (!state.volumeKeysPaging || event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onKeyEvent false
-                when (event.nativeKeyEvent.keyCode) {
-                    KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                        viewModel.jumpToPage(state.currentPage + 1)
-                        true
-                    }
-                    KeyEvent.KEYCODE_VOLUME_UP -> {
-                        viewModel.jumpToPage(state.currentPage - 1)
-                        true
-                    }
-                    else -> false
-                }
-            },
+            .background(backdropColor),
     ) {
         when {
             state.isLoading -> {
@@ -307,6 +292,15 @@ fun ReaderScreen(
                 KotobyEmptyState(
                     icon = KotobyIcons.Book,
                     title = stringResource(R.string.rdr_file_missing),
+                    subtitle = "",
+                    actionLabel = stringResource(R.string.rdr_back),
+                    onAction = onBack,
+                )
+            }
+            state.error is ReaderError.PermissionDenied -> {
+                KotobyEmptyState(
+                    icon = KotobyIcons.Book,
+                    title = stringResource(R.string.rdr_permission_denied),
                     subtitle = "",
                     actionLabel = stringResource(R.string.rdr_back),
                     onAction = onBack,
@@ -357,15 +351,26 @@ fun ReaderScreen(
                     }
                     .pointerInput(Unit) {
                         detectTapGestures(
-                            onDoubleTap = {
+                            onDoubleTap = { tapOffset ->
                                 if (zoomScale > 1.1f) {
                                     zoomScale = 1f
                                     panOffsetX = 0f
                                     panOffsetY = 0f
                                 } else {
-                                    zoomScale = 2.2f
-                                    panOffsetX = 0f
-                                    panOffsetY = 0f
+                                    val nextScale = 2.2f
+                                    val size = latestContainerSize
+                                    if (size.width > 0 && size.height > 0) {
+                                        val cx = size.width / 2f
+                                        val cy = size.height / 2f
+                                        val maxX = (size.width * (nextScale - 1f)) / 2f
+                                        val maxY = (size.height * (nextScale - 1f)) / 2f
+                                        panOffsetX = ((cx - tapOffset.x) * (nextScale - 1f)).coerceIn(-maxX, maxX)
+                                        panOffsetY = ((cy - tapOffset.y) * (nextScale - 1f)).coerceIn(-maxY, maxY)
+                                    } else {
+                                        panOffsetX = 0f
+                                        panOffsetY = 0f
+                                    }
+                                    zoomScale = nextScale
                                 }
                             },
                         )
@@ -691,13 +696,7 @@ fun ReaderScreen(
                     AnnotateTopBar(
                         activeTool = state.activeTool,
                         saveStatus = state.saveStatus,
-                        onDone = {
-                            pendingSelection = null
-                            inlineFreeTextSession = null
-                            pendingNotePlacement = null
-                            noteTargetRef = null
-                            viewModel.discardAnnotateMode()
-                        },
+                        onDone = requestExitAnnotate,
                         onSaveNow = {
                             pendingSelection = null
                             inlineFreeTextSession = null
@@ -793,8 +792,8 @@ fun ReaderScreen(
             }
         }
 
-        // Left-edge vertical page scrubber handle (always on the physical left side, hides with bars)
-        val scrubberVisible = (state.barsVisible || isHandleDragging) &&
+        // Left-edge vertical page scrubber handle (hidden while annotating to avoid accidental drags)
+        val scrubberVisible = (state.barsVisible || isHandleDragging) && !state.annotateMode &&
             state.pageCount > 1 && !state.isLoading && !state.needsPassword && state.error == ReaderError.None
         AnimatedVisibility(
             visible = scrubberVisible,
@@ -881,40 +880,36 @@ fun ReaderScreen(
 
         // Inline FreeText editor overlay (create or edit directly in place)
         inlineFreeTextSession?.let { ftSession ->
-            Box(
-                modifier = Modifier.align(Alignment.Center),
-            ) {
-                InlineFreeTextEditorOverlay(
-                    session = ftSession,
-                    onCommit = { txt, style ->
-                        val existing = ftSession.existing
-                        if (existing != null) {
-                            viewModel.updateAnnotation(existing) {
-                                it.copy(
-                                    colorRgb = style.colorRgb,
-                                    fillColorRgb = style.fillColorRgb,
-                                    borderColorRgb = style.borderColorRgb,
-                                    fontSize = style.fontSize,
-                                    alignment = style.alignment,
-                                    contents = txt,
-                                    rect = ftSession.rect,
-                                )
-                            }
-                        } else {
-                            viewModel.createAnnotation(
-                                pageIndex = ftSession.pageIndex,
-                                type = AnnotationType.FREE_TEXT,
-                                rect = ftSession.rect,
+            InlineFreeTextEditorOverlay(
+                session = ftSession,
+                onCommit = { txt, style ->
+                    val existing = ftSession.existing
+                    if (existing != null) {
+                        viewModel.updateAnnotation(existing) {
+                            it.copy(
+                                colorRgb = style.colorRgb,
+                                fillColorRgb = style.fillColorRgb,
+                                borderColorRgb = style.borderColorRgb,
+                                fontSize = style.fontSize,
+                                alignment = style.alignment,
                                 contents = txt,
-                                style = style,
-                                selectAfterCreate = true,
+                                rect = ftSession.rect,
                             )
                         }
-                        inlineFreeTextSession = null
-                    },
-                    onCancel = { inlineFreeTextSession = null },
-                )
-            }
+                    } else {
+                        viewModel.createAnnotation(
+                            pageIndex = ftSession.pageIndex,
+                            type = AnnotationType.FREE_TEXT,
+                            rect = ftSession.rect,
+                            contents = txt,
+                            style = style,
+                            selectAfterCreate = true,
+                        )
+                    }
+                    inlineFreeTextSession = null
+                },
+                onCancel = { inlineFreeTextSession = null },
+            )
         }
 
         // Docked Bottom Bar: shown only during Annotate Mode (all reading controls live in the Top Bar)
@@ -1005,6 +1000,34 @@ fun ReaderScreen(
         )
     }
 
+    if (showDiscardConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            title = { Text(stringResource(R.string.rdr_discard_title)) },
+            text = { Text(stringResource(R.string.rdr_discard_body)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDiscardConfirm = false
+                        pendingSelection = null
+                        inlineFreeTextSession = null
+                        pendingNotePlacement = null
+                        noteTargetRef = null
+                        viewModel.discardAnnotateMode()
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                ) {
+                    Text(stringResource(R.string.rdr_discard_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardConfirm = false }) {
+                    Text(stringResource(R.string.rdr_keep_editing))
+                }
+            },
+        )
+    }
+
     noteTargetRef?.let { (pageIdx, objNum) ->
         val targetAnnot = state.allAnnotations.firstOrNull { it.pageIndex == pageIdx && it.objNum == objNum }
         if (targetAnnot != null) {
@@ -1091,15 +1114,6 @@ private fun ReaderPageItem(
             onTapPlaceNote = onTapPlaceNote,
             onTapPlaceFreeText = onTapPlaceFreeText,
             onErasePath = viewModel::eraseAlongPath,
-            onCommitMarkup = { page, type, quads, bounds, txt ->
-                viewModel.createAnnotation(
-                    pageIndex = page,
-                    type = type,
-                    rect = bounds,
-                    contents = txt,
-                    quadRects = quads,
-                )
-            },
             onTextSelected = onTextSelected,
             onApplySelectionMarkup = onApplySelectionMarkup,
             onCopySelection = onCopySelection,
@@ -1128,28 +1142,24 @@ private fun ReaderPageItem(
 }
 
 @Composable
-private fun ToolToggle(
-    checked: Boolean,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    labelRes: Int,
-    onClick: () -> Unit,
-) {
-    FilledIconToggleButton(
-        checked = checked,
-        onCheckedChange = { onClick() },
-        modifier = Modifier.size(36.dp),
-    ) {
-        Icon(icon, contentDescription = stringResource(labelRes), modifier = Modifier.size(18.dp))
-    }
-}
-
-@Composable
 private fun SaveStatusCaption(
     status: SaveStatus,
     onSaveCopy: () -> Unit,
 ) {
     when (status) {
-        SaveStatus.Idle, SaveStatus.Saving, is SaveStatus.Saved -> Unit
+        SaveStatus.Idle -> Unit
+        SaveStatus.Saving -> Text(
+            text = stringResource(R.string.rdr_saving),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        is SaveStatus.Saved -> Text(
+            text = stringResource(R.string.rdr_saved),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+        )
         SaveStatus.ReadOnlyNeedsCopy -> TextButton(
             onClick = onSaveCopy,
             contentPadding = PaddingValues(0.dp),

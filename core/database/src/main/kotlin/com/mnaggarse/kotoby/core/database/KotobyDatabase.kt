@@ -18,7 +18,7 @@ import com.mnaggarse.kotoby.core.database.entity.CollectionEntity
         BookmarkEntity::class,
     ],
     version = 1,
-    exportSchema = false,
+    exportSchema = true,
 )
 abstract class KotobyDatabase : RoomDatabase() {
     abstract fun bookDao(): BookDao

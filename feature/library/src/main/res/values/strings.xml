@@ -1,15 +1,7 @@
 <resources>
     <string name="lib_title">Kotoby</string>
-    <string name="lib_subtitle_count">%1$d books · %2$d reading</string>
-    <string name="lib_subtitle_empty">Your personal PDF library</string>
     <string name="lib_search_hint">Search books…</string>
-    <string name="lib_continue_reading">Continue reading</string>
-    <string name="lib_start_reading">Start reading</string>
-    <string name="lib_finished_badge">Finished</string>
     <string name="lib_read_again">Read again</string>
-    <string name="lib_action_continue">Continue</string>
-    <string name="lib_action_start">Open</string>
-    <string name="lib_pages_count">%1$d pages</string>
     <string name="lib_page_of">Page %1$d of %2$d</string>
     <string name="lib_progress_pct">%1$d%%</string>
     <string name="lib_add_book">Add books</string>
@@ -26,13 +18,14 @@
     <string name="lib_sort_added">Date added</string>
     <string name="lib_view_grid">Grid</string>
     <string name="lib_view_list">List</string>
-    <string name="lib_new_collection">New collection</string>
     <string name="lib_collection_name">Collection name</string>
     <string name="lib_manage_collections">Collections</string>
     <string name="lib_rename">Rename</string>
     <string name="lib_remove_from_library">Remove from library</string>
     <string name="lib_remove_confirm_title">Remove from library?</string>
     <string name="lib_remove_confirm_body">This only removes the book from Kotoby. The original PDF file on your device stays untouched.</string>
+    <string name="lib_delete_collection_confirm_title">Delete collection?</string>
+    <string name="lib_delete_collection_confirm_body">Delete \"%1$s\"? Your books will remain in your library.</string>
     <string name="lib_cancel">Cancel</string>
     <string name="lib_save">Save</string>
     <string name="lib_remove">Remove</string>
@@ -42,18 +35,14 @@
     <string name="lib_pruned_notice">Removed %1$d missing book(s) from library</string>
     <string name="lib_no_results">No matching books</string>
     <string name="lib_favorite">Favorite</string>
-    <string name="lib_more_options">More options</string>
     <string name="lib_sort">Sort</string>
     <string name="lib_delete_collection">Delete collection</string>
     <string name="lib_no_collections">No collections yet. Create one to organize your books.</string>
-    <string name="lib_currently_reading">Currently reading</string>
-    <string name="lib_tap_to_read">Tap to read</string>
-    <string name="lib_completion_rate">Progress</string>
     <string name="lib_continue_with_page">Continue reading from page %1$d</string>
     <string name="lib_categories_header">Categories</string>
-    <string name="lib_my_library_header">My library</string>
-    <string name="lib_add_pdf_short">+ Add PDF</string>
-    <string name="lib_pages_short">%1$d p</string>
+    <string name="lib_collections_header">Book collections</string>
+    <string name="lib_collection_empty_title">This folder is empty</string>
+    <string name="lib_collection_empty_subtitle">Long-press any book in your library and choose Collections to add it here.</string>
     <string name="lib_search">Search</string>
     <string name="lib_book_cover_tag">Book</string>
     <string name="lib_page_number">Page %1$d</string>
@@ -67,6 +56,7 @@
     <string name="lib_back">Back</string>
     <string name="lib_done">Done</string>
     <string name="lib_all_books">All books</string>
+    <string name="lib_clear_filter">Clear filter</string>
     <string name="lib_collection_book_count">%1$d book(s)</string>
     <string name="lib_collections_count">%1$d collection(s)</string>
 </resources>

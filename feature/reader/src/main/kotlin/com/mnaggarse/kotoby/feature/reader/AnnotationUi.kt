@@ -13,9 +13,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -25,7 +28,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.BottomAppBarDefaults
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -36,19 +38,16 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
-import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
@@ -59,7 +58,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,12 +91,10 @@ import com.mnaggarse.kotoby.core.designsystem.theme.AnnotationColorSwatches
 import com.mnaggarse.kotoby.core.model.AnnotTool
 import com.mnaggarse.kotoby.core.model.AnnotationType
 import com.mnaggarse.kotoby.core.model.EraserMode
-import com.mnaggarse.kotoby.core.model.NormalizedPoint
 import com.mnaggarse.kotoby.core.model.NormalizedRect
 import com.mnaggarse.kotoby.core.model.PdfAnnotation
 import com.mnaggarse.kotoby.core.model.TextAlignment
 import com.mnaggarse.kotoby.core.model.ToolStyle
-import androidx.compose.foundation.layout.navigationBarsPadding
 import kotlin.math.roundToInt
 
 private val PaletteRgbInts: List<Int> = AnnotationColorSwatches.map { (it and 0xFFFFFFL).toInt() }
@@ -379,31 +375,33 @@ fun TextSelectionActionPopup(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = { onApplyMarkup(AnnotationType.HIGHLIGHT) }, modifier = Modifier.size(38.dp)) {
-                    Icon(KotobyIcons.Highlight, contentDescription = stringResource(R.string.rdr_tool_highlight), modifier = Modifier.size(18.dp))
+                IconButton(onClick = { onApplyMarkup(AnnotationType.HIGHLIGHT) }, modifier = Modifier.size(44.dp)) {
+                    Icon(KotobyIcons.Highlight, contentDescription = stringResource(R.string.rdr_tool_highlight), modifier = Modifier.size(19.dp))
                 }
-                IconButton(onClick = { onApplyMarkup(AnnotationType.UNDERLINE) }, modifier = Modifier.size(38.dp)) {
-                    Icon(KotobyIcons.Underline, contentDescription = stringResource(R.string.rdr_tool_underline), modifier = Modifier.size(18.dp))
+                IconButton(onClick = { onApplyMarkup(AnnotationType.UNDERLINE) }, modifier = Modifier.size(44.dp)) {
+                    Icon(KotobyIcons.Underline, contentDescription = stringResource(R.string.rdr_tool_underline), modifier = Modifier.size(19.dp))
                 }
-                IconButton(onClick = { onApplyMarkup(AnnotationType.STRIKEOUT) }, modifier = Modifier.size(38.dp)) {
-                    Icon(KotobyIcons.StrikeOut, contentDescription = stringResource(R.string.rdr_tool_strikeout), modifier = Modifier.size(18.dp))
+                IconButton(onClick = { onApplyMarkup(AnnotationType.STRIKEOUT) }, modifier = Modifier.size(44.dp)) {
+                    Icon(KotobyIcons.StrikeOut, contentDescription = stringResource(R.string.rdr_tool_strikeout), modifier = Modifier.size(19.dp))
                 }
-                IconButton(onClick = { onApplyMarkup(AnnotationType.SQUIGGLY) }, modifier = Modifier.size(38.dp)) {
-                    Icon(KotobyIcons.Squiggly, contentDescription = stringResource(R.string.rdr_tool_squiggly), modifier = Modifier.size(18.dp))
+                IconButton(onClick = { onApplyMarkup(AnnotationType.SQUIGGLY) }, modifier = Modifier.size(44.dp)) {
+                    Icon(KotobyIcons.Squiggly, contentDescription = stringResource(R.string.rdr_tool_squiggly), modifier = Modifier.size(19.dp))
                 }
-                VerticalDivider(modifier = Modifier.height(20.dp).padding(horizontal = 2.dp))
-                IconButton(onClick = onCopy, modifier = Modifier.size(38.dp)) {
-                    Icon(KotobyIcons.Copy, contentDescription = stringResource(R.string.rdr_copy), modifier = Modifier.size(18.dp))
+                VerticalDivider(modifier = Modifier.height(22.dp).padding(horizontal = 2.dp))
+                IconButton(onClick = onCopy, modifier = Modifier.size(44.dp)) {
+                    Icon(KotobyIcons.Copy, contentDescription = stringResource(R.string.rdr_copy), modifier = Modifier.size(19.dp))
                 }
-                IconButton(onClick = onShare, modifier = Modifier.size(38.dp)) {
-                    Icon(KotobyIcons.Share, contentDescription = stringResource(R.string.rdr_share), modifier = Modifier.size(18.dp))
+                IconButton(onClick = onShare, modifier = Modifier.size(44.dp)) {
+                    Icon(KotobyIcons.Share, contentDescription = stringResource(R.string.rdr_share), modifier = Modifier.size(19.dp))
                 }
-                IconButton(onClick = onDismiss, modifier = Modifier.size(38.dp)) {
-                    Icon(KotobyIcons.Close, contentDescription = stringResource(R.string.rdr_cancel), modifier = Modifier.size(18.dp))
+                IconButton(onClick = onDismiss, modifier = Modifier.size(44.dp)) {
+                    Icon(KotobyIcons.Close, contentDescription = stringResource(R.string.rdr_cancel), modifier = Modifier.size(19.dp))
                 }
             }
         }
@@ -515,11 +513,11 @@ private fun InlineToolStyleStrip(
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
                     val aligns = listOf(
-                        TextAlignment.RIGHT to KotobyIcons.AlignRight,
-                        TextAlignment.CENTER to KotobyIcons.AlignCenter,
-                        TextAlignment.LEFT to KotobyIcons.AlignLeft,
+                        Triple(TextAlignment.RIGHT, KotobyIcons.AlignRight, R.string.rdr_align_right),
+                        Triple(TextAlignment.CENTER, KotobyIcons.AlignCenter, R.string.rdr_align_center),
+                        Triple(TextAlignment.LEFT, KotobyIcons.AlignLeft, R.string.rdr_align_left),
                     )
-                    aligns.forEachIndexed { idx, (align, icon) ->
+                    aligns.forEachIndexed { idx, (align, icon, labelRes) ->
                         ToggleButton(
                             checked = style.alignment == align,
                             onCheckedChange = { onUpdate { it.copy(alignment = align) } },
@@ -529,7 +527,7 @@ private fun InlineToolStyleStrip(
                                 aligns.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
                                 else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
                             },
-                        ) { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        ) { Icon(icon, contentDescription = stringResource(labelRes), modifier = Modifier.size(16.dp)) }
                     }
                 }
                 val fontSlider = remember { SliderState(value = style.fontSize.coerceIn(10f, 36f), trackRange = 10f..36f) }
@@ -684,7 +682,7 @@ fun SelectedAnnotationToolbar(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Box {
-                IconButton(onClick = { styleOpen = true }, modifier = Modifier.size(38.dp)) {
+                IconButton(onClick = { styleOpen = true }, modifier = Modifier.size(44.dp)) {
                     Box(
                         modifier = Modifier
                             .size(20.dp)
@@ -752,23 +750,23 @@ fun SelectedAnnotationToolbar(
                 }
             }
             if (annot.type == AnnotationType.FREE_TEXT) {
-                IconButton(onClick = onEditInline, modifier = Modifier.size(38.dp)) {
-                    Icon(KotobyIcons.FreeText, contentDescription = stringResource(R.string.rdr_edit_annot_title), modifier = Modifier.size(18.dp))
+                IconButton(onClick = onEditInline, modifier = Modifier.size(44.dp)) {
+                    Icon(KotobyIcons.FreeText, contentDescription = stringResource(R.string.rdr_edit_annot_title), modifier = Modifier.size(19.dp))
                 }
             }
-            IconButton(onClick = onOpenNote, modifier = Modifier.size(38.dp)) {
-                Icon(KotobyIcons.StickyNote, contentDescription = stringResource(R.string.rdr_annot_note), modifier = Modifier.size(18.dp))
+            IconButton(onClick = onOpenNote, modifier = Modifier.size(44.dp)) {
+                Icon(KotobyIcons.StickyNote, contentDescription = stringResource(R.string.rdr_annot_note), modifier = Modifier.size(19.dp))
             }
             if (annot.contents.isNotBlank()) {
-                IconButton(onClick = onCopyText, modifier = Modifier.size(38.dp)) {
-                    Icon(KotobyIcons.Copy, contentDescription = stringResource(R.string.rdr_copy), modifier = Modifier.size(18.dp))
+                IconButton(onClick = onCopyText, modifier = Modifier.size(44.dp)) {
+                    Icon(KotobyIcons.Copy, contentDescription = stringResource(R.string.rdr_copy), modifier = Modifier.size(19.dp))
                 }
             }
-            IconButton(onClick = onDelete, modifier = Modifier.size(38.dp)) {
-                Icon(KotobyIcons.Delete, contentDescription = stringResource(R.string.rdr_delete), tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+            IconButton(onClick = onDelete, modifier = Modifier.size(44.dp)) {
+                Icon(KotobyIcons.Delete, contentDescription = stringResource(R.string.rdr_delete), tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(19.dp))
             }
-            IconButton(onClick = onDismiss, modifier = Modifier.size(38.dp)) {
-                Icon(KotobyIcons.Close, contentDescription = stringResource(R.string.rdr_cancel), modifier = Modifier.size(18.dp))
+            IconButton(onClick = onDismiss, modifier = Modifier.size(44.dp)) {
+                Icon(KotobyIcons.Close, contentDescription = stringResource(R.string.rdr_cancel), modifier = Modifier.size(19.dp))
             }
         }
     }
@@ -808,8 +806,9 @@ fun InlineFreeTextEditorOverlay(
 
     Box(
         modifier = Modifier
-            .fillMaxWidth()
-            .background(Color.Black.copy(alpha = 0.25f))
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.35f))
+            .imePadding()
             .clickable {
                 if (text.isNotBlank()) onCommit(text.trim(), currentStyle())
                 else onCancel()
@@ -826,7 +825,9 @@ fun InlineFreeTextEditorOverlay(
                 .clickable(enabled = false) {},
         ) {
             Column(
-                modifier = Modifier.padding(14.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 // Live styled text box mirroring final PDF FreeText appearance
@@ -878,10 +879,10 @@ fun InlineFreeTextEditorOverlay(
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
                         listOf(
-                            TextAlignment.RIGHT to KotobyIcons.AlignRight,
-                            TextAlignment.CENTER to KotobyIcons.AlignCenter,
-                            TextAlignment.LEFT to KotobyIcons.AlignLeft,
-                        ).forEachIndexed { i, (al, ic) ->
+                            Triple(TextAlignment.RIGHT, KotobyIcons.AlignRight, R.string.rdr_align_right),
+                            Triple(TextAlignment.CENTER, KotobyIcons.AlignCenter, R.string.rdr_align_center),
+                            Triple(TextAlignment.LEFT, KotobyIcons.AlignLeft, R.string.rdr_align_left),
+                        ).forEachIndexed { i, (al, ic, labelRes) ->
                             ToggleButton(
                                 checked = alignment == al,
                                 onCheckedChange = { alignment = al },
@@ -891,15 +892,15 @@ fun InlineFreeTextEditorOverlay(
                                     2 -> ButtonGroupDefaults.connectedTrailingButtonShapes()
                                     else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
                                 },
-                            ) { Icon(ic, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            ) { Icon(ic, contentDescription = stringResource(labelRes), modifier = Modifier.size(16.dp)) }
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        IconButton(onClick = { fontSize = (fontSize - 2f).coerceAtLeast(10f) }, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = { fontSize = (fontSize - 2f).coerceAtLeast(10f) }, modifier = Modifier.size(44.dp)) {
                             Text("A-", style = MaterialTheme.typography.labelMediumEmphasized)
                         }
                         Text("${fontSize.roundToInt()} pt", style = MaterialTheme.typography.labelSmallEmphasized)
-                        IconButton(onClick = { fontSize = (fontSize + 2f).coerceAtMost(36f) }, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = { fontSize = (fontSize + 2f).coerceAtMost(36f) }, modifier = Modifier.size(44.dp)) {
                             Text("A+", style = MaterialTheme.typography.labelMediumEmphasized)
                         }
                     }

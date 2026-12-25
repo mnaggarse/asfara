@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
-import com.mnaggarse.kotoby.core.model.PdfDocumentMeta
 import com.mnaggarse.kotoby.core.readerengine.ipc.EraPdfProcess
 import com.mnaggarse.kotoby.core.readerengine.ipc.StProtocol
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -30,6 +29,7 @@ sealed interface OpenSessionResult {
     data object NeedsPassword : OpenSessionResult
     data object WrongPassword : OpenSessionResult
     data object FileMissing : OpenSessionResult
+    data object PermissionDenied : OpenSessionResult
     data class Error(val message: String) : OpenSessionResult
 }
 
@@ -144,7 +144,7 @@ class PdfEngineManager @Inject constructor(
             return@withContext OpenSessionResult.FileMissing
         } catch (_: SecurityException) {
             workFile.delete()
-            return@withContext OpenSessionResult.FileMissing
+            return@withContext OpenSessionResult.PermissionDenied
         } catch (e: Exception) {
             workFile.delete()
             return@withContext OpenSessionResult.Error(e.message ?: "Failed to read PDF")
@@ -206,7 +206,7 @@ class PdfEngineManager @Inject constructor(
         }
     }
 
-    fun getCacheSizeBytes(): Long = dirSize(sessionsDir) + dirSize(ipcDir) + dirSize(coversDir)
+    fun getCacheSizeBytes(): Long = dirSize(sessionsDir) + dirSize(ipcDir)
 
     suspend fun clearTemporaryCache(): Long = withContext(Dispatchers.IO) {
         val freed = dirSize(sessionsDir) + dirSize(ipcDir)

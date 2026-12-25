@@ -1,15 +1,7 @@
 <resources>
     <string name="lib_title">كتبي</string>
-    <string name="lib_subtitle_count">%1$d كتاب · %2$d قيد القراءة</string>
-    <string name="lib_subtitle_empty">مكتبتك الشخصية لكتب PDF</string>
     <string name="lib_search_hint">ابحث في الكتب…</string>
-    <string name="lib_continue_reading">إكمال القراءة</string>
-    <string name="lib_start_reading">ابدأ القراءة</string>
-    <string name="lib_finished_badge">مكتمل</string>
     <string name="lib_read_again">أعد القراءة</string>
-    <string name="lib_action_continue">متابعة</string>
-    <string name="lib_action_start">فتح</string>
-    <string name="lib_pages_count">%1$d صفحة</string>
     <string name="lib_page_of">صفحة %1$d من %2$d</string>
     <string name="lib_progress_pct">%1$d%%</string>
     <string name="lib_add_book">إضافة كتب</string>
@@ -26,13 +18,14 @@
     <string name="lib_sort_added">تاريخ الإضافة</string>
     <string name="lib_view_grid">شبكة</string>
     <string name="lib_view_list">قائمة</string>
-    <string name="lib_new_collection">مجموعة جديدة</string>
     <string name="lib_collection_name">اسم المجموعة</string>
     <string name="lib_manage_collections">المجموعات</string>
     <string name="lib_rename">إعادة تسمية</string>
     <string name="lib_remove_from_library">إزالة من المكتبة</string>
     <string name="lib_remove_confirm_title">إزالة الكتاب من المكتبة؟</string>
     <string name="lib_remove_confirm_body">سيتم حذف الكتاب من التطبيق فقط، ولن يُحذف ملف الـ PDF الأصلي من جهازك.</string>
+    <string name="lib_delete_collection_confirm_title">حذف المجموعة؟</string>
+    <string name="lib_delete_collection_confirm_body">هل تريد حذف المجموعة «%1$s»؟ ستبقى كتبك في المكتبة.</string>
     <string name="lib_cancel">إلغاء</string>
     <string name="lib_save">حفظ</string>
     <string name="lib_remove">إزالة</string>
@@ -42,18 +35,14 @@
     <string name="lib_pruned_notice">تمت إزالة %1$d كتاب مفقود تلقائياً</string>
     <string name="lib_no_results">لا توجد كتب مطابقة</string>
     <string name="lib_favorite">مفضل</string>
-    <string name="lib_more_options">خيارات إضافية</string>
     <string name="lib_sort">ترتيب</string>
     <string name="lib_delete_collection">حذف المجموعة</string>
     <string name="lib_no_collections">لا توجد مجموعات بعد. أنشئ مجموعة لتنظيم كتبك.</string>
-    <string name="lib_currently_reading">حالياً في القراءة</string>
-    <string name="lib_tap_to_read">انقر للقراءة</string>
-    <string name="lib_completion_rate">نسبة الإنجاز</string>
     <string name="lib_continue_with_page">متابعة القراءة من صفحة %1$d</string>
     <string name="lib_categories_header">تصنيفات الكتب</string>
-    <string name="lib_my_library_header">مكتبي والمختارات</string>
-    <string name="lib_add_pdf_short">+ إضافة PDF</string>
-    <string name="lib_pages_short">%1$d ص</string>
+    <string name="lib_collections_header">مجموعات الكتب</string>
+    <string name="lib_collection_empty_title">هذا المجلد فارغ</string>
+    <string name="lib_collection_empty_subtitle">اضغط مطوّلاً على أي كتاب في المكتبة واختر «المجموعات» لإضافته هنا.</string>
     <string name="lib_search">بحث</string>
     <string name="lib_book_cover_tag">كتاب</string>
     <string name="lib_page_number">صفحة %1$d</string>
@@ -67,6 +56,7 @@
     <string name="lib_back">رجوع</string>
     <string name="lib_done">تم</string>
     <string name="lib_all_books">كل الكتب</string>
+    <string name="lib_clear_filter">إلغاء التصفية</string>
     <string name="lib_collection_book_count">%1$d كتاب</string>
     <string name="lib_collections_count">%1$d مجموعة</string>
 </resources>

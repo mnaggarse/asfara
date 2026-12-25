@@ -44,6 +44,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -84,6 +85,7 @@ data class PendingTextSelection(
 private data class NormalPageSnapshot(
     val bitmap: Bitmap,
     val revision: Int,
+    val cropRect: NormalizedRect,
 )
 
 private data class CleanPageSnapshot(
@@ -125,7 +127,6 @@ fun ReaderPageView(
     onTapPlaceNote: (Int, NormalizedPoint) -> Unit,
     onTapPlaceFreeText: (Int, NormalizedPoint) -> Unit,
     onErasePath: (Int, List<NormalizedPoint>, Float, Float) -> Unit,
-    onCommitMarkup: (Int, AnnotationType, List<NormalizedRect>, NormalizedRect, String) -> Unit,
     onTextSelected: (PendingTextSelection) -> Unit,
     onApplySelectionMarkup: (PendingTextSelection, AnnotationType) -> Unit,
     onCopySelection: (String) -> Unit,
@@ -139,6 +140,8 @@ fun ReaderPageView(
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val textMeasurer = rememberTextMeasurer()
+    val freeTextLayoutCache = remember { HashMap<String, TextLayoutResult>() }
+    val reusableStrokePath = remember { Path() }
     val primaryColor = MaterialTheme.colorScheme.primary
     val handleFill = MaterialTheme.colorScheme.surfaceContainerLowest
     val eraserTrailColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f)
@@ -191,7 +194,6 @@ fun ReaderPageView(
     val latestOnTapPlaceNote by rememberUpdatedState(onTapPlaceNote)
     val latestOnTapPlaceFreeText by rememberUpdatedState(onTapPlaceFreeText)
     val latestOnErasePath by rememberUpdatedState(onErasePath)
-    val latestOnCommitMarkup by rememberUpdatedState(onCommitMarkup)
     val latestOnTextSelected by rememberUpdatedState(onTextSelected)
     val latestOnDismissSelection by rememberUpdatedState(onDismissSelection)
     val latestActiveTextSelection by rememberUpdatedState(activeTextSelection)
@@ -229,9 +231,10 @@ fun ReaderPageView(
         LaunchedEffect(pageIndex, isCropReady, targetWidthPx, cropRect, renderEpoch, pageRevision) {
             if (isCropReady) {
                 val requestedRev = pageRevision
+                val requestedCrop = cropRect
                 val rendered = renderBitmap(pageIndex, targetWidthPx, null)
                 if (rendered != null) {
-                    normalSnapshot = NormalPageSnapshot(bitmap = rendered, revision = requestedRev)
+                    normalSnapshot = NormalPageSnapshot(bitmap = rendered, revision = requestedRev, cropRect = requestedCrop)
                     latestOnRevisionRendered(pageIndex, requestedRev)
                 }
             }
@@ -260,11 +263,16 @@ fun ReaderPageView(
         }
         val isShowingClean = activeHiddenObj != null && activeCleanBitmap != null
         val currentBmp = if (isShowingClean) activeCleanBitmap else normalSnapshot?.bitmap
+        val contentScale = if (isShowingClean || normalSnapshot?.cropRect == cropRect) {
+            ContentScale.FillBounds
+        } else {
+            ContentScale.Fit
+        }
         if (currentBmp != null && !currentBmp.isRecycled) {
             Image(
                 bitmap = currentBmp.asImageBitmap(),
                 contentDescription = null,
-                contentScale = ContentScale.FillBounds,
+                contentScale = contentScale,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -518,7 +526,10 @@ fun ReaderPageView(
                                     isMoving = false
                                     lastPt = null
                                     if (snap != null && finalRect != null) {
-                                        latestOnCommitMoveResize(snap, finalRect, finalLs, finalLe, finalStrokes)
+                                        val commitLs = if (snap.type.isLineLike) finalLs else null
+                                        val commitLe = if (snap.type.isLineLike) finalLe else null
+                                        val commitStrokes = if (snap.type == AnnotationType.INK || snap.type == AnnotationType.INK_HIGHLIGHT) finalStrokes else null
+                                        latestOnCommitMoveResize(snap, finalRect, commitLs, commitLe, commitStrokes)
                                     }
                                     draftRect = null
                                     draftLineStart = null
@@ -764,6 +775,8 @@ fun ReaderPageView(
                         toCanvas = ::toCanvas,
                         ptToPx = ptToPx,
                         textMeasurer = textMeasurer,
+                        textLayoutCache = freeTextLayoutCache,
+                        strokePath = reusableStrokePath,
                     )
                 }
             }
@@ -807,7 +820,9 @@ fun ReaderPageView(
                 val strokeColor = Color(activeStyle.colorRgb or 0xFF000000.toInt())
                     .copy(alpha = if (isHl) 1f else activeStyle.opacity.coerceIn(0.1f, 1f))
                 drawSmoothStroke(
-                    points = liveInkPoints.map { toCanvas(it.x, it.y) },
+                    points = liveInkPoints,
+                    toCanvas = ::toCanvas,
+                    path = reusableStrokePath,
                     color = strokeColor,
                     strokeWidthPx = (activeStyle.borderWidth * ptToPx).coerceAtLeast(2f),
                     blendMode = if (isHl) BlendMode.Darken else BlendMode.SrcOver,
@@ -847,7 +862,9 @@ fun ReaderPageView(
                 val rPx = (eraserRadiusPt * ptToPx).coerceAtLeast(10f)
                 if (liveEraserPoints.size >= 2) {
                     drawSmoothStroke(
-                        points = liveEraserPoints.map { toCanvas(it.x, it.y) },
+                        points = liveEraserPoints,
+                        toCanvas = ::toCanvas,
+                        path = reusableStrokePath,
                         color = eraserTrailColor,
                         strokeWidthPx = rPx * 1.8f,
                         blendMode = BlendMode.SrcOver,
@@ -881,6 +898,8 @@ fun ReaderPageView(
                         toCanvas = ::toCanvas,
                         ptToPx = ptToPx,
                         textMeasurer = textMeasurer,
+                        textLayoutCache = freeTextLayoutCache,
+                        strokePath = reusableStrokePath,
                     )
                 }
 
@@ -948,6 +967,8 @@ private fun DrawScope.drawAnnotationVector(
     toCanvas: (Float, Float) -> Offset,
     ptToPx: Float,
     textMeasurer: TextMeasurer,
+    textLayoutCache: MutableMap<String, TextLayoutResult>,
+    strokePath: Path,
 ) {
     val sc = Color(annot.colorRgb or 0xFF000000.toInt())
         .copy(alpha = if (annot.type.isHighlighter) 1f else annot.opacity.coerceIn(0.05f, 1f))
@@ -1018,12 +1039,11 @@ private fun DrawScope.drawAnnotationVector(
                 canvas.saveLayer(layerRect, Paint())
                 drawBody()
                 annot.eraseMaskStrokes.forEach { mask ->
-                    val pts = mask.points.map { p ->
-                        Offset(tl.x + p.x * sz.width, tl.y + p.y * sz.height)
-                    }
                     val maskWidthPx = (mask.radiusX * sz.width + mask.radiusY * sz.height).coerceAtLeast(2f)
                     drawSmoothStroke(
-                        points = pts,
+                        points = mask.points,
+                        toCanvas = { u, v -> Offset(tl.x + u * sz.width, tl.y + v * sz.height) },
+                        path = strokePath,
                         color = Color.Black,
                         strokeWidthPx = maskWidthPx,
                         blendMode = BlendMode.Clear,
@@ -1043,7 +1063,9 @@ private fun DrawScope.drawAnnotationVector(
         AnnotationType.INK, AnnotationType.INK_HIGHLIGHT -> {
             annot.inkStrokes.forEach { st ->
                 drawSmoothStroke(
-                    points = st.map { toCanvas(it.x, it.y) },
+                    points = st,
+                    toCanvas = toCanvas,
+                    path = strokePath,
                     color = sc,
                     strokeWidthPx = lwPx,
                     blendMode = if (annot.type == AnnotationType.INK_HIGHLIGHT) BlendMode.Darken else BlendMode.SrcOver,
@@ -1063,7 +1085,8 @@ private fun DrawScope.drawAnnotationVector(
                 val padPx = (4f * ptToPx).coerceIn(2f, 16f)
                 val maxTextW = (boxW - padPx * 2f).toInt().coerceAtLeast(1)
                 val textPx = (annot.fontSize * ptToPx).coerceIn(8f, 120f)
-                val layout = textMeasurer.measure(
+                val cacheKey = "${annot.objNum}|${annot.contents}|${annot.alignment}|$maxTextW|${textPx.toInt()}|${sc.value}"
+                val layout = textLayoutCache[cacheKey] ?: textMeasurer.measure(
                     text = annot.contents,
                     style = TextStyle(
                         color = sc,
@@ -1075,7 +1098,10 @@ private fun DrawScope.drawAnnotationVector(
                         },
                     ),
                     constraints = Constraints(maxWidth = maxTextW),
-                )
+                ).also {
+                    if (textLayoutCache.size > 64) textLayoutCache.clear()
+                    textLayoutCache[cacheKey] = it
+                }
                 val textX = when (annot.alignment) {
                     TextAlignment.LEFT -> tl.x + padPx
                     TextAlignment.CENTER -> tl.x + (boxW - layout.size.width) * 0.5f
@@ -1105,24 +1131,30 @@ private fun DrawScope.drawAnnotationVector(
 }
 
 private fun DrawScope.drawSmoothStroke(
-    points: List<Offset>,
+    points: List<NormalizedPoint>,
+    toCanvas: (Float, Float) -> Offset,
+    path: Path,
     color: Color,
     strokeWidthPx: Float,
     blendMode: BlendMode,
 ) {
     if (points.isEmpty()) return
-    val path = Path()
-    path.moveTo(points[0].x, points[0].y)
+    path.reset()
+    val p0 = toCanvas(points[0].x, points[0].y)
+    path.moveTo(p0.x, p0.y)
     if (points.size == 1) {
-        path.lineTo(points[0].x + 0.5f, points[0].y + 0.5f)
+        path.lineTo(p0.x + 0.5f, p0.y + 0.5f)
     } else if (points.size == 2) {
-        path.lineTo(points[1].x, points[1].y)
+        val p1 = toCanvas(points[1].x, points[1].y)
+        path.lineTo(p1.x, p1.y)
     } else {
+        var cur = toCanvas(points[1].x, points[1].y)
         for (i in 1 until points.size - 1) {
-            val mid = Offset((points[i].x + points[i + 1].x) * 0.5f, (points[i].y + points[i + 1].y) * 0.5f)
-            path.quadraticTo(points[i].x, points[i].y, mid.x, mid.y)
+            val next = toCanvas(points[i + 1].x, points[i + 1].y)
+            path.quadraticTo(cur.x, cur.y, (cur.x + next.x) * 0.5f, (cur.y + next.y) * 0.5f)
+            cur = next
         }
-        path.lineTo(points.last().x, points.last().y)
+        path.lineTo(cur.x, cur.y)
     }
     drawPath(
         path = path,
@@ -1213,8 +1245,14 @@ private fun expandToWord(boxes: List<TextHitbox>, index: Int): IntRange {
 private fun isLineRtl(boxes: List<TextHitbox>, index: Int): Boolean {
     val ref = boxes.getOrNull(index) ?: return false
     val lineBoxes = boxes.filter { it.text != "\n" && abs(it.rect.top - ref.rect.top) < 0.018f }
-    if (lineBoxes.any { b -> b.text.any { ch -> ch in '\u0600'..'\u06FF' || ch in '\uFE70'..'\uFEFC' } }) {
-        return true
+    for (b in lineBoxes) {
+        for (ch in b.text) {
+            if (ch in '\u0600'..'\u06FF' || ch in '\u0750'..'\u077F' ||
+                ch in '\u08A0'..'\u08FF' || ch in '\uFB50'..'\uFDFF' ||
+                ch in '\uFE70'..'\uFEFC' || ch in '\u0590'..'\u05FF'
+            ) return true
+            if (ch in 'A'..'Z' || ch in 'a'..'z' || ch in '\u00C0'..'\u024F') return false
+        }
     }
     val next = boxes.getOrNull(index + 1)
     if (next != null && next.text != "\n" && abs(next.rect.top - ref.rect.top) < 0.018f) {

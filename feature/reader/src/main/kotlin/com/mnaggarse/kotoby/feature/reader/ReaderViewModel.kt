@@ -29,14 +29,15 @@ import com.mnaggarse.kotoby.core.model.ReaderThemeConfig
 import com.mnaggarse.kotoby.core.model.ReadingDirection
 import com.mnaggarse.kotoby.core.model.SaveResult
 import com.mnaggarse.kotoby.core.model.SearchHit
-import com.mnaggarse.kotoby.core.model.TextAlignment
 import com.mnaggarse.kotoby.core.model.TextHitbox
 import com.mnaggarse.kotoby.core.model.ToolStyle
 import com.mnaggarse.kotoby.core.readerengine.OpenSessionResult
 import com.mnaggarse.kotoby.core.readerengine.PdfDocumentSession
 import com.mnaggarse.kotoby.core.readerengine.PdfEngineManager
+import com.mnaggarse.kotoby.core.readerengine.di.ReaderIoScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -47,6 +48,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.File
 import javax.inject.Inject
 
 sealed interface SaveStatus {
@@ -60,6 +64,7 @@ sealed interface SaveStatus {
 sealed interface ReaderError {
     data object None : ReaderError
     data object FileMissing : ReaderError
+    data object PermissionDenied : ReaderError
     data class OpenFailed(val message: String) : ReaderError
 }
 
@@ -93,7 +98,6 @@ data class ReaderUiState(
     val cropSettings: CropSettings = CropSettings(),
     val themeConfig: ReaderThemeConfig = ReaderThemeConfig(),
     val keepScreenOn: Boolean = true,
-    val volumeKeysPaging: Boolean = false,
     val supportsTextExtraction: Boolean = false,
     val annotateMode: Boolean = false,
     val activeTool: AnnotTool = AnnotTool.NONE,
@@ -146,6 +150,7 @@ class ReaderViewModel @Inject constructor(
     private val libraryRepository: LibraryRepository,
     private val settingsRepository: SettingsRepository,
     private val pdfEngineManager: PdfEngineManager,
+    @param:ReaderIoScope private val readerIoScope: CoroutineScope,
 ) : ViewModel() {
 
     private val bookId: Long = savedStateHandle.get<Long>("bookId") ?: -1L
@@ -161,7 +166,14 @@ class ReaderViewModel @Inject constructor(
     private var searchJob: Job? = null
     private var prefetchJob: Job? = null
     private var coverRefreshJob: Job? = null
-    private var hasUnsavedChanges = false
+    private var activeThemeJob: Job? = null
+    private var progressSaveJob: Job? = null
+    private var pendingProgressPage: Int? = null
+    private val saveMutex = Mutex()
+    @Volatile private var dirtyVersion: Long = 0L
+    @Volatile private var savedVersion: Long = 0L
+    @Volatile private var isCleared = false
+    private val hasUnsavedChanges: Boolean get() = dirtyVersion > savedVersion
 
     private val fullPageRect = NormalizedRect(0f, 0f, 1f, 1f)
     private val failedSmartCropPages = mutableSetOf<Int>()
@@ -190,7 +202,11 @@ class ReaderViewModel @Inject constructor(
         null
     }
 
-    private val bitmapCache = object : LruCache<String, Bitmap>(48 * 1024 * 1024) {
+    private val bitmapCacheMaxBytes = (Runtime.getRuntime().maxMemory() / 8L)
+        .coerceIn(16L * 1024 * 1024, 64L * 1024 * 1024)
+        .toInt()
+
+    private val bitmapCache = object : LruCache<String, Bitmap>(bitmapCacheMaxBytes) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
@@ -253,7 +269,6 @@ class ReaderViewModel @Inject constructor(
                 cropSettings = crop,
                 themeConfig = theme,
                 keepScreenOn = appSettings.keepScreenOn,
-                volumeKeysPaging = appSettings.volumeKeysPaging,
                 annotationAuthor = appSettings.annotationAuthor,
             )
         }
@@ -301,6 +316,9 @@ class ReaderViewModel @Inject constructor(
                 libraryRepository.removeBook(bookId, revokePermission = true)
                 _uiState.update { it.copy(isLoading = false, error = ReaderError.FileMissing) }
             }
+            OpenSessionResult.PermissionDenied -> {
+                _uiState.update { it.copy(isLoading = false, error = ReaderError.PermissionDenied) }
+            }
             is OpenSessionResult.Error -> {
                 _uiState.update { it.copy(isLoading = false, error = ReaderError.OpenFailed(result.message)) }
             }
@@ -310,8 +328,11 @@ class ReaderViewModel @Inject constructor(
     fun submitPassword(password: String) {
         val chars = password.toCharArray()
         viewModelScope.launch {
-            loadBookAndOpen(chars)
-            chars.fill('\u0000')
+            try {
+                loadBookAndOpen(chars)
+            } finally {
+                chars.fill('\u0000')
+            }
         }
     }
 
@@ -329,7 +350,10 @@ class ReaderViewModel @Inject constructor(
             }
             val hasText = runCatching { s.hasExtractableText(_uiState.value.currentPage) }.getOrDefault(false)
             _uiState.update { it.copy(supportsTextExtraction = hasText) }
-            refreshBookCover()
+            val coverPath = _uiState.value.book?.coverPath
+            if (coverPath.isNullOrBlank() || !File(coverPath).exists()) {
+                refreshBookCover()
+            }
         }
     }
 
@@ -383,6 +407,7 @@ class ReaderViewModel @Inject constructor(
     }
 
     suspend fun getOrRenderCleanBitmap(pageIndex: Int, hiddenAnnotObjNum: Int, widthPx: Int): Bitmap? {
+        activeThemeJob?.join()
         val s = session ?: return null
         val key = cleanBitmapKey(pageIndex, hiddenAnnotObjNum, widthPx)
         cleanBitmapEntry?.let { if (it.first == key && !it.second.isRecycled) return it.second }
@@ -428,6 +453,7 @@ class ReaderViewModel @Inject constructor(
     }
 
     suspend fun renderPageBitmap(pageIndex: Int, widthPx: Int, hiddenAnnotObjNum: Int? = null): Bitmap? {
+        activeThemeJob?.join()
         val s = session ?: return null
         val preState = _uiState.value
         if (preState.cropSettings.autoCrop && !preState.smartCrops.containsKey(pageIndex)) {
@@ -466,8 +492,13 @@ class ReaderViewModel @Inject constructor(
         _uiState.update { it.copy(currentPage = clamped, selectedAnnotation = null, hiddenAnnotObjNum = null) }
         cleanBitmapEntry = null
         prefetchAround(clamped)
-        viewModelScope.launch {
-            libraryRepository.updateProgress(bookId, clamped)
+        pendingProgressPage = clamped
+        progressSaveJob?.cancel()
+        progressSaveJob = viewModelScope.launch {
+            delay(350)
+            val pageToPersist = pendingProgressPage ?: return@launch
+            pendingProgressPage = null
+            libraryRepository.updateProgress(bookId, pageToPersist)
         }
     }
 
@@ -550,7 +581,12 @@ class ReaderViewModel @Inject constructor(
             restoreRedo.forEach { redoStack.addLast(it) }
             preAnnotateRedoSnapshot = emptyList()
             annotateSessionStartUndoDepth = undoStack.size
-            hasUnsavedChanges = restoreUnsaved
+            if (restoreUnsaved) {
+                dirtyVersion++
+                scheduleAutoSave()
+            } else {
+                savedVersion = dirtyVersion
+            }
             hadUnsavedBeforeAnnotate = false
             if (touchedPages.isNotEmpty()) {
                 _uiState.update { st ->
@@ -565,7 +601,6 @@ class ReaderViewModel @Inject constructor(
                     canRedo = redoStack.isNotEmpty(),
                 )
             }
-            if (restoreUnsaved) scheduleAutoSave()
         }
     }
 
@@ -642,7 +677,9 @@ class ReaderViewModel @Inject constructor(
         _uiState.update { it.copy(themeConfig = theme, renderEpoch = it.renderEpoch + 1) }
         bitmapCache.evictAll()
         cleanBitmapEntry = null
-        viewModelScope.launch {
+        val prevThemeJob = activeThemeJob
+        activeThemeJob = viewModelScope.launch {
+            prevThemeJob?.join()
             libraryRepository.updateColorPrefs(bookId, theme)
             session?.setThemeConfig(theme)
         }
@@ -860,7 +897,9 @@ class ReaderViewModel @Inject constructor(
             if (ok) {
                 undoStack.addLast(UndoAction.Updated(before, after))
                 redoStack.clear()
-                val keepSelected = _uiState.value.selectedAnnotation?.objNum == before.objNum
+                val keepSelected = _uiState.value.selectedAnnotation?.let {
+                    it.pageIndex == before.pageIndex && it.objNum == before.objNum
+                } == true
                 refreshPageAnnotations(
                     pageIndex = before.pageIndex,
                     selectObjNum = if (keepSelected) before.objNum else null,
@@ -895,7 +934,10 @@ class ReaderViewModel @Inject constructor(
             if (ok) {
                 undoStack.addLast(UndoAction.Deleted(annot))
                 redoStack.clear()
-                if (_uiState.value.selectedAnnotation?.objNum == annot.objNum) {
+                if (_uiState.value.selectedAnnotation?.let {
+                        it.pageIndex == annot.pageIndex && it.objNum == annot.objNum
+                    } == true
+                ) {
                     _uiState.update { it.copy(selectedAnnotation = null, hiddenAnnotObjNum = null) }
                 }
                 refreshPageAnnotations(annot.pageIndex)
@@ -1184,7 +1226,10 @@ class ReaderViewModel @Inject constructor(
             if (batchActions.isNotEmpty()) {
                 undoStack.addLast(if (batchActions.size == 1) batchActions[0] else UndoAction.Batch(batchActions))
                 redoStack.clear()
-                if (_uiState.value.selectedAnnotation?.objNum in deletedObjNums) {
+                if (_uiState.value.selectedAnnotation?.let {
+                        it.pageIndex == pageIndex && it.objNum in deletedObjNums
+                    } == true
+                ) {
                     _uiState.update { it.copy(selectedAnnotation = null, hiddenAnnotObjNum = null) }
                 }
                 refreshPageAnnotations(pageIndex)
@@ -1225,7 +1270,10 @@ class ReaderViewModel @Inject constructor(
                     ),
                 )
                 touchedPages.add(a.pageIndex)
-                newId?.let { UndoAction.Deleted(a.copy(objNum = it)) }
+                newId?.let {
+                    if (it != a.objNum) remapObjNumInStacks(a.pageIndex, a.objNum, it)
+                    UndoAction.Deleted(a.copy(objNum = it))
+                }
             }
             is UndoAction.Updated -> {
                 val b = action.before
@@ -1289,7 +1337,10 @@ class ReaderViewModel @Inject constructor(
                     ),
                 )
                 touchedPages.add(a.pageIndex)
-                newId?.let { UndoAction.Added(a.copy(objNum = it)) }
+                newId?.let {
+                    if (it != a.objNum) remapObjNumInStacks(a.pageIndex, a.objNum, it)
+                    UndoAction.Added(a.copy(objNum = it))
+                }
             }
             is UndoAction.Deleted -> {
                 s.deleteAnnotation(action.annotation.pageIndex, action.annotation.objNum)
@@ -1401,8 +1452,38 @@ class ReaderViewModel @Inject constructor(
         if (pageIndex == 0) refreshBookCover()
     }
 
+    private fun remapObjNumInAction(action: UndoAction, pageIndex: Int, oldObjNum: Int, newObjNum: Int): UndoAction {
+        return when (action) {
+            is UndoAction.Added -> if (action.annotation.pageIndex == pageIndex && action.annotation.objNum == oldObjNum) {
+                UndoAction.Added(action.annotation.copy(objNum = newObjNum))
+            } else action
+            is UndoAction.Deleted -> if (action.annotation.pageIndex == pageIndex && action.annotation.objNum == oldObjNum) {
+                UndoAction.Deleted(action.annotation.copy(objNum = newObjNum))
+            } else action
+            is UndoAction.Updated -> {
+                val b = if (action.before.pageIndex == pageIndex && action.before.objNum == oldObjNum) {
+                    action.before.copy(objNum = newObjNum)
+                } else action.before
+                val af = if (action.after.pageIndex == pageIndex && action.after.objNum == oldObjNum) {
+                    action.after.copy(objNum = newObjNum)
+                } else action.after
+                if (b !== action.before || af !== action.after) UndoAction.Updated(b, af) else action
+            }
+            is UndoAction.Batch -> UndoAction.Batch(action.actions.map { remapObjNumInAction(it, pageIndex, oldObjNum, newObjNum) })
+        }
+    }
+
+    private fun remapObjNumInStacks(pageIndex: Int, oldObjNum: Int, newObjNum: Int) {
+        val remappedUndo = undoStack.map { remapObjNumInAction(it, pageIndex, oldObjNum, newObjNum) }
+        undoStack.clear()
+        remappedUndo.forEach { undoStack.addLast(it) }
+        val remappedRedo = redoStack.map { remapObjNumInAction(it, pageIndex, oldObjNum, newObjNum) }
+        redoStack.clear()
+        remappedRedo.forEach { redoStack.addLast(it) }
+    }
+
     private fun scheduleAutoSave() {
-        hasUnsavedChanges = true
+        dirtyVersion++
         // Never auto-write edits made inside annotate mode until the user explicitly taps Save.
         if (_uiState.value.annotateMode) return
         autoSaveJob?.cancel()
@@ -1416,23 +1497,42 @@ class ReaderViewModel @Inject constructor(
         val s = session ?: return
         if (!force && _uiState.value.annotateMode) return
         if (!hasUnsavedChanges) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(saveStatus = SaveStatus.Saving) }
-            when (val res = s.saveToOriginalUri(preferIncremental = true)) {
-                is SaveResult.Saved -> {
-                    hasUnsavedChanges = false
-                    _uiState.update { it.copy(saveStatus = SaveStatus.Saved(res.incremental)) }
-                    delay(2000)
-                    _uiState.update { st ->
-                        if (st.saveStatus is SaveStatus.Saved) st.copy(saveStatus = SaveStatus.Idle) else st
+        readerIoScope.launch {
+            saveMutex.withLock {
+                while (dirtyVersion > savedVersion) {
+                    val targetVersion = dirtyVersion
+                    if (!isCleared) {
+                        _uiState.update { it.copy(saveStatus = SaveStatus.Saving) }
                     }
-                }
-                SaveResult.ReadOnlyNeedsCopy -> {
-                    _uiState.update { it.copy(saveStatus = SaveStatus.ReadOnlyNeedsCopy) }
-                    _events.tryEmit(ReaderEvent.NeedsSaveCopyPicker)
-                }
-                is SaveResult.Error -> {
-                    _uiState.update { it.copy(saveStatus = SaveStatus.Error(res.message)) }
+                    when (val res = s.saveToOriginalUri(preferIncremental = true)) {
+                        is SaveResult.Saved -> {
+                            savedVersion = targetVersion
+                            if (!isCleared && dirtyVersion == savedVersion) {
+                                _uiState.update { it.copy(saveStatus = SaveStatus.Saved(res.incremental)) }
+                                readerIoScope.launch {
+                                    delay(2000)
+                                    if (!isCleared) {
+                                        _uiState.update { st ->
+                                            if (st.saveStatus is SaveStatus.Saved) st.copy(saveStatus = SaveStatus.Idle) else st
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        SaveResult.ReadOnlyNeedsCopy -> {
+                            if (!isCleared) {
+                                _uiState.update { it.copy(saveStatus = SaveStatus.ReadOnlyNeedsCopy) }
+                                _events.tryEmit(ReaderEvent.NeedsSaveCopyPicker)
+                            }
+                            break
+                        }
+                        is SaveResult.Error -> {
+                            if (!isCleared) {
+                                _uiState.update { it.copy(saveStatus = SaveStatus.Error(res.message)) }
+                            }
+                            break
+                        }
+                    }
                 }
             }
         }
@@ -1440,32 +1540,58 @@ class ReaderViewModel @Inject constructor(
 
     fun saveCopyTo(destUri: Uri) {
         val s = session ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(saveStatus = SaveStatus.Saving) }
-            when (val res = s.saveCopyToUri(destUri)) {
-                is SaveResult.Saved -> {
-                    hasUnsavedChanges = false
-                    _uiState.update { it.copy(saveStatus = SaveStatus.Idle) }
-                    _events.tryEmit(ReaderEvent.SavedCopySuccess)
-                }
-                SaveResult.ReadOnlyNeedsCopy -> {
-                    _uiState.update { it.copy(saveStatus = SaveStatus.Error("Destination is read-only")) }
-                }
-                is SaveResult.Error -> {
-                    _uiState.update { it.copy(saveStatus = SaveStatus.Error(res.message)) }
+        readerIoScope.launch {
+            saveMutex.withLock {
+                val targetVersion = dirtyVersion
+                if (!isCleared) _uiState.update { it.copy(saveStatus = SaveStatus.Saving) }
+                when (val res = s.saveCopyToUri(destUri)) {
+                    is SaveResult.Saved -> {
+                        savedVersion = targetVersion
+                        if (!isCleared) {
+                            _uiState.update { it.copy(saveStatus = SaveStatus.Idle) }
+                            _events.tryEmit(ReaderEvent.SavedCopySuccess)
+                        }
+                    }
+                    SaveResult.ReadOnlyNeedsCopy -> {
+                        if (!isCleared) _uiState.update { it.copy(saveStatus = SaveStatus.Error("Destination is read-only")) }
+                    }
+                    is SaveResult.Error -> {
+                        if (!isCleared) _uiState.update { it.copy(saveStatus = SaveStatus.Error(res.message)) }
+                    }
                 }
             }
         }
     }
 
     override fun onCleared() {
+        isCleared = true
         autoSaveJob?.cancel()
+        progressSaveJob?.cancel()
         prefetchJob?.cancel()
         coverRefreshJob?.cancel()
+        activeThemeJob?.cancel()
         bitmapCache.evictAll()
         cleanBitmapEntry = null
-        session?.close()
+
+        val lastPage = pendingProgressPage
+        pendingProgressPage = null
+        val closingSession = session
         session = null
+        val shouldFlush = hasUnsavedChanges && !_uiState.value.annotateMode
+
+        readerIoScope.launch {
+            if (lastPage != null && bookId > 0L) {
+                runCatching { libraryRepository.updateProgress(bookId, lastPage) }
+            }
+            if (closingSession != null) {
+                saveMutex.withLock {
+                    if (shouldFlush) {
+                        runCatching { closingSession.saveToOriginalUri(preferIncremental = true) }
+                    }
+                    closingSession.close()
+                }
+            }
+        }
         super.onCleared()
     }
 }

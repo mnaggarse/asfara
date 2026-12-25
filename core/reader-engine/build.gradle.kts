@@ -1,10 +1,34 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.hilt)
     alias(libs.plugins.ksp)
 }
 
-val ndkDir = "/home/mahmoud/Android/Sdk/ndk/27.3.13750724"
+val requiredNdkVersion = "27.3.13750724"
+val localProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+val resolvedSdkDir: String? = localProps.getProperty("sdk.dir")
+    ?: System.getenv("ANDROID_HOME")
+    ?: System.getenv("ANDROID_SDK_ROOT")
+val resolvedNdkDir: String = localProps.getProperty("ndk.dir")
+    ?: System.getenv("ANDROID_NDK_HOME")
+    ?: System.getenv("ANDROID_NDK_ROOT")
+    ?: resolvedSdkDir?.let { "$it/ndk/$requiredNdkVersion" }
+    ?: error("Android NDK $requiredNdkVersion not found. Set sdk.dir/ndk.dir in local.properties or ANDROID_NDK_HOME.")
+
+val osName = System.getProperty("os.name").lowercase()
+val hostTag = when {
+    osName.contains("win") -> "windows-x86_64"
+    osName.contains("mac") -> "darwin-x86_64"
+    else -> "linux-x86_64"
+}
+val ndkBuildExe = if (osName.contains("win")) "ndk-build.cmd" else "ndk-build"
+val stripExe = if (osName.contains("win")) "llvm-strip.exe" else "llvm-strip"
+
 val eraPdfOutDir = layout.buildDirectory.dir("generated/jniLibs")
 val eraPdfBinaryOut = eraPdfOutDir.map { it.file("arm64-v8a/liberapdf.so") }
 val eraPdfNdkWorkDir = layout.buildDirectory.dir("erapdf-ndk")
@@ -34,7 +58,7 @@ val buildEraPdfExecutable = tasks.register<Exec>("buildEraPdfExecutable") {
     }
 
     commandLine(
-        "$ndkDir/ndk-build",
+        "$resolvedNdkDir/$ndkBuildExe",
         "-j$cpus",
         "NDK_PROJECT_PATH=${project.projectDir.absolutePath}",
         "APP_BUILD_SCRIPT=${project.projectDir.absolutePath}/src/main/cpp/Android.mk",
@@ -44,7 +68,7 @@ val buildEraPdfExecutable = tasks.register<Exec>("buildEraPdfExecutable") {
         "OPENREADERA_ROOT=$projectRootPath/OpenReadEra",
     )
 
-    val stripToolPath = "$ndkDir/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+    val stripToolPath = "$resolvedNdkDir/toolchains/llvm/prebuilt/$hostTag/bin/$stripExe"
 
     doLast {
         val installedBinary = File(libsDir, "arm64-v8a/erapdf")
@@ -53,10 +77,11 @@ val buildEraPdfExecutable = tasks.register<Exec>("buildEraPdfExecutable") {
         require(builtBinary.exists()) { "Expected built erapdf binary at ${installedBinary.absolutePath} or ${objBinary.absolutePath}" }
         val stripTool = File(stripToolPath)
         if (stripTool.exists() && !installedBinary.exists()) {
-            ProcessBuilder(stripTool.absolutePath, "--strip-unneeded", "-o", targetFile.absolutePath, builtBinary.absolutePath)
+            val exitCode = ProcessBuilder(stripTool.absolutePath, "--strip-unneeded", "-o", targetFile.absolutePath, builtBinary.absolutePath)
                 .inheritIO()
                 .start()
                 .waitFor()
+            check(exitCode == 0) { "llvm-strip failed with exit code $exitCode" }
         } else {
             builtBinary.copyTo(targetFile, overwrite = true)
         }
@@ -67,7 +92,7 @@ val buildEraPdfExecutable = tasks.register<Exec>("buildEraPdfExecutable") {
 android {
     namespace = "com.mnaggarse.kotoby.core.readerengine"
     compileSdk = 37
-    ndkVersion = "27.3.13750724"
+    ndkVersion = requiredNdkVersion
 
     defaultConfig {
         minSdk = 24
@@ -95,7 +120,6 @@ tasks.named("preBuild") {
 dependencies {
     implementation(project(":core:model"))
     implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.documentfile)
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(libs.kotlinx.coroutines.android)

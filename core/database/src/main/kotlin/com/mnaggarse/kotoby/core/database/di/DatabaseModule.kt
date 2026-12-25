@@ -24,7 +24,6 @@ object DatabaseModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): KotobyDatabase =
         Room.databaseBuilder(context, KotobyDatabase::class.java, "kotoby.db")
-            .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
 
     @Provides

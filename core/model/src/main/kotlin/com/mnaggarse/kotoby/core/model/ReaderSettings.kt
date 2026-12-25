@@ -100,6 +100,5 @@ data class AppSettings(
     val defaultColorMode: PageColorMode = PageColorMode.DAY,
     val defaultInvertImages: Boolean = false,
     val keepScreenOn: Boolean = true,
-    val volumeKeysPaging: Boolean = false,
     val annotationAuthor: String = "Kotoby",
 )

@@ -11,6 +11,7 @@
     <string name="set_dynamic_color">Dynamic color</string>
     <string name="set_dynamic_color_desc">Match colors from your wallpaper (Android 12+)</string>
     <string name="set_palette">Color palette</string>
+    <string name="set_palette_dynamic_hint">Turn off dynamic color to use a custom palette.</string>
     <string name="set_palette_warm">Warm Literary</string>
     <string name="set_palette_slate">Slate Indigo</string>
     <string name="set_palette_sage">Forest Sage</string>
@@ -43,7 +44,11 @@
     <string name="set_page_custom">Custom</string>
     <string name="set_invert_images">Invert images in dark modes</string>
     <string name="set_keep_screen_on">Keep screen on</string>
-    <string name="set_volume_keys">Volume keys turn pages</string>
+    <string name="set_section_storage">Storage &amp; cache</string>
+    <string name="set_cache_title">Temporary cache</string>
+    <string name="set_cache_empty">0 B</string>
+    <string name="set_clear_cache">Clear</string>
+    <string name="set_cache_cleared">Cleared %1$s of temporary files</string>
     <string name="set_section_annotations">Annotations</string>
     <string name="set_annot_author">Author name</string>
     <string name="set_annot_author_desc">Written to the PDF /T field on annotations</string>
@@ -51,7 +56,7 @@
     <string name="set_save">Save</string>
     <string name="set_cancel">Cancel</string>
     <string name="set_section_about">About</string>
-    <string name="set_version">Version 1.0.0</string>
+    <string name="set_version">Version %1$s</string>
     <string name="set_licenses">Open source licenses</string>
     <string name="set_licenses_desc">OpenReadEra / erapdf (AGPL-3.0) · IBM Plex Sans Arabic (SIL OFL 1.1)</string>
     <string name="set_licenses_body">Kotoby uses the following open-source software:\n\n• The OpenReadEra Project (EraPDF / MuPDF / orecrop / FreeType / libjpeg-turbo / jbig2dec / OpenJPEG)\nLicensed under GNU AGPL-3.0-or-later. Source origin: https://readera.org/book-reader/OpenReadEra\nRuns in an isolated native subprocess.\n\n• IBM Plex Sans Arabic\nLicensed under SIL Open Font License 1.1.\n\n• AndroidX, Jetpack Compose Material 3 Expressive, Room, DataStore &amp; Hilt\nLicensed under Apache License 2.0.</string>

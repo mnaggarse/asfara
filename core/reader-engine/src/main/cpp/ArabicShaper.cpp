@@ -272,10 +272,10 @@ std::vector<ShapedChar> shapeAndReorderLine(const std::string& utf8Line, bool* o
             size_t nextIdx = i + 1;
             while (nextIdx < cps.size() && isTashkeel(cps[nextIdx])) nextIdx++;
             if (nextIdx < cps.size()) {
-                uint32_t lig = lamAlefLigature(cps[nextIdx], prevJoinsForward(cps, static_cast<int>(i)));
+                uint32_t alefCp = cps[nextIdx];
+                uint32_t lig = lamAlefLigature(alefCp, prevJoinsForward(cps, static_cast<int>(i)));
                 if (lig != 0) {
-                    shaped.push_back({lig, cp});
-                    // Keep any tashkeel skipped before Alef attached logically? Skip to avoid broken spacing.
+                    shaped.push_back({lig, cp, alefCp});
                     i = nextIdx;
                     continue;
                 }
@@ -343,24 +343,32 @@ std::vector<ShapedChar> shapeAndReorderLine(const std::string& utf8Line, bool* o
         visual.push_back(sc);
     }
 
-    // Re-reverse contiguous LTR / NUMBER runs so Latin words and numbers read left-to-right.
+    // Re-reverse contiguous LTR / NUMBER runs so Latin words, numbers, and attached symbols read left-to-right.
+    auto isLtrSymbol = [](uint32_t cp) -> bool {
+        return cp == '.' || cp == ',' || cp == '-' || cp == ':' || cp == '/' ||
+               cp == '+' || cp == '%' || cp == '$' || cp == '_' || cp == '@' ||
+               cp == '#' || cp == '=' || cp == ' ';
+    };
+    auto isTrailingLtrSuffix = [](uint32_t cp) -> bool {
+        return cp == '+' || cp == '%' || cp == '#' || cp == '$';
+    };
     size_t i = 0;
     while (i < visual.size()) {
         CharDir d = classifyDir(visual[i].logicalUnicode);
         if (d == CharDir::LTR || d == CharDir::NUMBER) {
             size_t start = i;
+            // Include immediately preceding (logically trailing in RTL visual order) suffix like C++ or 100%.
+            while (start > 0 && isTrailingLtrSuffix(visual[start - 1].logicalUnicode)) {
+                start--;
+            }
             size_t end = i + 1;
             while (end < visual.size()) {
                 CharDir nd = classifyDir(visual[end].logicalUnicode);
                 if (nd == CharDir::LTR || nd == CharDir::NUMBER) {
                     end++;
-                } else if (nd == CharDir::NEUTRAL && (visual[end].logicalUnicode == '.' ||
-                           visual[end].logicalUnicode == ',' || visual[end].logicalUnicode == '-' ||
-                           visual[end].logicalUnicode == ':' || visual[end].logicalUnicode == '/' ||
-                           visual[end].logicalUnicode == ' ')) {
-                    // Only include internal separators if followed by another LTR/NUMBER.
+                } else if (nd == CharDir::NEUTRAL && isLtrSymbol(visual[end].logicalUnicode)) {
                     size_t peek = end + 1;
-                    while (peek < visual.size() && visual[peek].logicalUnicode == ' ') peek++;
+                    while (peek < visual.size() && isLtrSymbol(visual[peek].logicalUnicode)) peek++;
                     if (peek < visual.size()) {
                         CharDir pd = classifyDir(visual[peek].logicalUnicode);
                         if (pd == CharDir::LTR || pd == CharDir::NUMBER) {
@@ -380,6 +388,55 @@ std::vector<ShapedChar> shapeAndReorderLine(const std::string& utf8Line, bool* o
         }
     }
     return visual;
+}
+
+std::vector<std::string> wrapUtf8TextByWidth(
+    const std::string& utf8,
+    float maxWidthPt,
+    const std::function<float(uint32_t)>& measureAdvancePt
+) {
+    if (maxWidthPt < 16.f) maxWidthPt = 16.f;
+    std::vector<std::string> lines;
+    size_t start = 0;
+    while (start <= utf8.size()) {
+        size_t nl = utf8.find('\n', start);
+        std::string para = (nl == std::string::npos) ? utf8.substr(start) : utf8.substr(start, nl - start);
+        if (!para.empty() && para.back() == '\r') para.pop_back();
+
+        auto cps = utf8ToUtf32(para);
+        if (cps.empty()) {
+            lines.emplace_back("");
+        } else {
+            size_t pos = 0;
+            while (pos < cps.size()) {
+                float accW = 0.f;
+                size_t lastSpace = std::string::npos;
+                size_t end = pos;
+                while (end < cps.size()) {
+                    float adv = measureAdvancePt ? measureAdvancePt(cps[end]) : 8.f;
+                    if (end > pos && accW + adv > maxWidthPt) {
+                        break;
+                    }
+                    accW += adv;
+                    if (cps[end] == ' ') lastSpace = end;
+                    end++;
+                }
+                size_t takeEnd = end;
+                if (end < cps.size() && lastSpace != std::string::npos && lastSpace > pos) {
+                    takeEnd = lastSpace;
+                }
+                if (takeEnd <= pos) takeEnd = pos + 1;
+                std::string line;
+                for (size_t k = pos; k < takeEnd; ++k) appendUtf8(line, cps[k]);
+                lines.push_back(line);
+                pos = takeEnd;
+                while (pos < cps.size() && cps[pos] == ' ') pos++;
+            }
+        }
+        if (nl == std::string::npos) break;
+        start = nl + 1;
+    }
+    return lines;
 }
 
 std::vector<std::string> wrapUtf8Text(const std::string& utf8, int maxCharsPerLine) {

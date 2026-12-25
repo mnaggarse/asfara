@@ -30,7 +30,6 @@ dependencies {
     implementation(project(":core:datastore"))
     implementation(project(":core:reader-engine"))
     implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.documentfile)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.hilt.navigation.compose)

@@ -4,6 +4,7 @@ package com.mnaggarse.kotoby.feature.library
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -12,19 +13,21 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,6 +42,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -96,11 +100,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -108,7 +115,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -132,6 +141,7 @@ import kotlin.math.roundToInt
 @Composable
 fun LibraryScreen(
     onOpenBook: (Long) -> Unit,
+    onOpenCollection: (Long) -> Unit,
     onOpenSettings: () -> Unit,
     viewModel: LibraryViewModel = hiltViewModel(),
 ) {
@@ -146,9 +156,9 @@ fun LibraryScreen(
 
     var optionsMenuExpanded by remember { mutableStateOf(false) }
     var showCollectionsSheet by rememberSaveable { mutableStateOf(false) }
-    var showCreateCollectionDialog by rememberSaveable { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<Book?>(null) }
     var removeTarget by remember { mutableStateOf<Book?>(null) }
+    var deleteCollectionTarget by remember { mutableStateOf<BookCollection?>(null) }
     var collectionTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val pickerLauncher = rememberLauncherForActivityResult(
@@ -432,7 +442,7 @@ fun LibraryScreen(
                     ) { mode ->
                         if (mode == ViewMode.GRID) {
                             LazyVerticalGrid(
-                                columns = GridCells.Fixed(3),
+                                columns = GridCells.Adaptive(minSize = 104.dp),
                                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -442,7 +452,14 @@ fun LibraryScreen(
                                     LibraryHeaderSection(
                                         state = state,
                                         onHeroClick = { state.heroBook?.let { onOpenBook(it.id) } },
+                                        onCollectionSelect = onOpenCollection,
+                                        onDeleteCollection = { col -> deleteCollectionTarget = col },
                                         onFilterSelect = viewModel::setFilter,
+                                        onClearActiveChip = {
+                                            viewModel.clearActiveFilterOrCollection()
+                                            searchFieldState.setTextAndPlaceCursorAtEnd("")
+                                            viewModel.setSearchQuery("")
+                                        },
                                     )
                                 }
                                 if (state.visibleBooks.isEmpty()) {
@@ -475,7 +492,14 @@ fun LibraryScreen(
                                     LibraryHeaderSection(
                                         state = state,
                                         onHeroClick = { state.heroBook?.let { onOpenBook(it.id) } },
+                                        onCollectionSelect = onOpenCollection,
+                                        onDeleteCollection = { col -> deleteCollectionTarget = col },
                                         onFilterSelect = viewModel::setFilter,
+                                        onClearActiveChip = {
+                                            viewModel.clearActiveFilterOrCollection()
+                                            searchFieldState.setTextAndPlaceCursorAtEnd("")
+                                            viewModel.setSearchQuery("")
+                                        },
                                     )
                                 }
                                 if (state.visibleBooks.isEmpty()) {
@@ -520,9 +544,11 @@ fun LibraryScreen(
         ),
     ) {
         val q = searchFieldState.text.toString().trim()
-        val matches = if (q.isEmpty()) state.allBooks
+        val normQ = normalizeArabicForSearch(q)
+        val matches = if (normQ.isEmpty()) state.allBooks
         else state.allBooks.filter {
-            it.title.contains(q, ignoreCase = true) || it.author.contains(q, ignoreCase = true)
+            normalizeArabicForSearch(it.title).contains(normQ) ||
+                normalizeArabicForSearch(it.author).contains(normQ)
         }
         LazyColumn(
             modifier = Modifier
@@ -578,7 +604,9 @@ fun LibraryScreen(
                     SearchResultCard(
                         book = book,
                         onClick = {
-                            viewModel.setSearchQuery(q)
+                            // Clear search after opening a result so returning to Library shows the full shelf.
+                            searchFieldState.setTextAndPlaceCursorAtEnd("")
+                            viewModel.setSearchQuery("")
                             scope.launch { searchBarState.animateToCollapsed() }
                             onOpenBook(book.id)
                         },
@@ -586,16 +614,6 @@ fun LibraryScreen(
                 }
             }
         }
-    }
-
-    if (showCreateCollectionDialog) {
-        CreateCollectionDialog(
-            onDismiss = { showCreateCollectionDialog = false },
-            onCreate = { name ->
-                viewModel.createCollection(name)
-                showCreateCollectionDialog = false
-            },
-        )
     }
 
     renameTarget?.let { target ->
@@ -633,17 +651,47 @@ fun LibraryScreen(
         )
     }
 
+    deleteCollectionTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteCollectionTarget = null },
+            title = { Text(stringResource(R.string.lib_delete_collection_confirm_title)) },
+            text = { Text(stringResource(R.string.lib_delete_collection_confirm_body, target.name)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteCollection(target.id)
+                        deleteCollectionTarget = null
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                ) {
+                    Text(stringResource(R.string.lib_remove))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteCollectionTarget = null }) {
+                    Text(stringResource(R.string.lib_cancel))
+                }
+            },
+        )
+    }
+
     if (showCollectionsSheet) {
         CollectionsFilterSheet(
             allBooksCount = state.allBooks.size,
             collections = state.collections,
             activeCollectionId = state.activeCollectionId,
             onSelectCollection = { colId ->
-                viewModel.selectCollection(colId)
                 showCollectionsSheet = false
+                if (colId == null) {
+                    viewModel.selectCollection(null)
+                } else {
+                    onOpenCollection(colId)
+                }
             },
             onCreateCollection = viewModel::createCollection,
-            onDeleteCollection = viewModel::deleteCollection,
+            onDeleteCollection = { id ->
+                deleteCollectionTarget = state.collections.firstOrNull { it.id == id }
+            },
             onDismiss = { showCollectionsSheet = false },
         )
     }
@@ -656,7 +704,9 @@ fun LibraryScreen(
                 collections = state.collections,
                 onToggle = { colId, included -> viewModel.setBookInCollection(liveBook.id, colId, included) },
                 onCreateCollection = viewModel::createCollection,
-                onDeleteCollection = viewModel::deleteCollection,
+                onDeleteCollection = { id ->
+                    deleteCollectionTarget = state.collections.firstOrNull { it.id == id }
+                },
                 onDismiss = { collectionTargetId = null },
             )
         } else {
@@ -669,10 +719,22 @@ fun LibraryScreen(
 private fun LibraryHeaderSection(
     state: LibraryUiState,
     onHeroClick: () -> Unit,
+    onCollectionSelect: (Long) -> Unit,
+    onDeleteCollection: (BookCollection) -> Unit,
     onFilterSelect: (BookFilter) -> Unit,
+    onClearActiveChip: () -> Unit,
 ) {
     val statusFilters = remember {
         listOf(BookFilter.ALL, BookFilter.READING, BookFilter.FINISHED, BookFilter.UNREAD)
+    }
+    val activeCollectionName = state.activeCollectionId?.let { id ->
+        state.collections.firstOrNull { it.id == id }?.name
+    }
+    val activeBannerLabel = when {
+        state.searchQuery.isNotBlank() -> state.searchQuery
+        activeCollectionName != null -> activeCollectionName
+        state.activeFilter == BookFilter.FAVORITES -> stringResource(R.string.lib_filter_favorites)
+        else -> null
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(28.dp)) {
@@ -681,6 +743,40 @@ private fun LibraryHeaderSection(
                 book = hero,
                 onClick = onHeroClick,
             )
+        }
+
+        // Collections folders section (shown above Categories once at least one collection exists)
+        if (state.collections.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = stringResource(R.string.lib_collections_header),
+                    style = MaterialTheme.typography.titleLargeEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    state.collections.chunked(3).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            rowItems.forEach { collection ->
+                                CollectionFolderCard(
+                                    collection = collection,
+                                    onClick = { onCollectionSelect(collection.id) },
+                                    onLongClick = { onDeleteCollection(collection) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            repeat(3 - rowItems.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Categories header + connected expressive ButtonGroup (without Favorites)
@@ -732,6 +828,169 @@ private fun LibraryHeaderSection(
                     }
                 }
             }
+
+            if (activeBannerLabel != null) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    onClick = onClearActiveChip,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = when {
+                                state.searchQuery.isNotBlank() -> KotobyIcons.Search
+                                activeCollectionName != null -> KotobyIcons.Folder
+                                else -> KotobyIcons.HeartFilled
+                            },
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = activeBannerLabel,
+                            style = MaterialTheme.typography.labelMediumEmphasized,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(
+                            imageVector = KotobyIcons.Close,
+                            contentDescription = stringResource(R.string.lib_clear_filter),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollectionFolderCard(
+    collection: BookCollection,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bodyColor = MaterialTheme.colorScheme.primaryContainer
+    val backTabColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+    val borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+    val contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+
+    val folderShape = remember {
+        GenericShape { size, layoutDirection ->
+            val w = size.width
+            val h = size.height
+            val isRtl = layoutDirection == LayoutDirection.Rtl
+            fun fx(x: Float): Float = if (isRtl) w - x else x
+
+            val r = h * 0.13f
+            val tabH = h * 0.18f
+            val tabEnd = w * 0.42f
+            val slopeW = w * 0.11f
+
+            moveTo(fx(0f), r)
+            quadraticTo(fx(0f), 0f, fx(r), 0f)
+            lineTo(fx(tabEnd - r * 0.4f), 0f)
+            cubicTo(
+                fx(tabEnd + slopeW * 0.25f), 0f,
+                fx(tabEnd + slopeW * 0.45f), tabH,
+                fx(tabEnd + slopeW), tabH,
+            )
+            lineTo(fx(w - r), tabH)
+            quadraticTo(fx(w), tabH, fx(w), tabH + r)
+            lineTo(fx(w), h - r)
+            quadraticTo(fx(w), h, fx(w - r), h)
+            lineTo(fx(r), h)
+            quadraticTo(fx(0f), h, fx(0f), h - r)
+            close()
+        }
+    }
+
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+
+    Box(
+        modifier = modifier
+            .aspectRatio(1.28f)
+            .clip(folderShape)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            fun fx(x: Float): Float = if (isRtl) w - x else x
+
+            val r = h * 0.13f
+            val tabH = h * 0.18f
+            val tabEnd = w * 0.42f
+            val slopeW = w * 0.11f
+
+            // Back folder flap visible along the top-end behind the pocket
+            val backPath = Path().apply {
+                moveTo(fx(0f), r)
+                quadraticTo(fx(0f), 0f, fx(r), 0f)
+                lineTo(fx(tabEnd - r * 0.4f), 0f)
+                cubicTo(
+                    fx(tabEnd + slopeW * 0.25f), 0f,
+                    fx(tabEnd + slopeW * 0.45f), tabH,
+                    fx(tabEnd + slopeW), tabH,
+                )
+                lineTo(fx(w - r), tabH)
+                quadraticTo(fx(w), tabH, fx(w), tabH + r)
+                lineTo(fx(w), h - r)
+                quadraticTo(fx(w), h, fx(w - r), h)
+                lineTo(fx(r), h)
+                quadraticTo(fx(0f), h, fx(0f), h - r)
+                close()
+            }
+            drawPath(path = backPath, color = backTabColor)
+
+            // Front pocket slightly lower to create a recognizable layered folder icon
+            val pocketTop = tabH + h * 0.08f
+            val pocketPath = Path().apply {
+                moveTo(fx(0f), pocketTop + r * 0.85f)
+                quadraticTo(fx(0f), pocketTop, fx(r), pocketTop)
+                lineTo(fx(w - r), pocketTop)
+                quadraticTo(fx(w), pocketTop, fx(w), pocketTop + r * 0.85f)
+                lineTo(fx(w), h - r)
+                quadraticTo(fx(w), h, fx(w - r), h)
+                lineTo(fx(r), h)
+                quadraticTo(fx(0f), h, fx(0f), h - r)
+                close()
+            }
+            drawPath(path = pocketPath, color = bodyColor)
+            drawPath(path = backPath, color = borderColor, style = Stroke(width = 1.2.dp.toPx()))
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 8.dp, end = 8.dp, top = 22.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = collection.name,
+                style = MaterialTheme.typography.titleSmallEmphasized,
+                color = contentColor,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = stringResource(R.string.lib_collection_book_count, collection.bookCount),
+                style = MaterialTheme.typography.labelSmall,
+                color = contentColor.copy(alpha = 0.72f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -861,7 +1120,7 @@ private fun ContinueReadingHeroCard(
 }
 
 @Composable
-private fun BookGridCard(
+internal fun BookGridCard(
     book: Book,
     onClick: () -> Unit,
     onFavoriteClick: () -> Unit,
@@ -898,15 +1157,36 @@ private fun BookGridCard(
                     bottom = 14.dp,
                 ),
             ) {
-                BookCoverThumbnail(
-                    coverPath = book.coverPath,
-                    title = book.title,
-                    placeholderLabel = book.title,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(0.74f)
-                        .clip(RoundedCornerShape(10.dp)),
-                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    BookCoverThumbnail(
+                        coverPath = book.coverPath,
+                        title = book.title,
+                        placeholderLabel = book.title,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(0.74f)
+                            .clip(RoundedCornerShape(10.dp)),
+                    )
+                    if (book.isFavorite) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(5.dp)
+                                .size(22.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = KotobyIcons.HeartFilled,
+                                    contentDescription = stringResource(R.string.lib_favorite),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = book.title,
@@ -918,15 +1198,20 @@ private fun BookGridCard(
                 Spacer(Modifier.height(2.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = stringResource(R.string.lib_page_number, book.displayPageNumber),
+                        text = if (book.pageCount > 0) {
+                            stringResource(R.string.lib_page_of, book.displayPageNumber, book.pageCount)
+                        } else {
+                            stringResource(R.string.lib_page_number, book.displayPageNumber)
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                     Text(
                         text = stringResource(R.string.lib_progress_pct, pct),
@@ -964,7 +1249,7 @@ private fun BookGridCard(
 }
 
 @Composable
-private fun BookListCard(
+internal fun BookListCard(
     book: Book,
     onClick: () -> Unit,
     onFavoriteClick: () -> Unit,
@@ -993,43 +1278,69 @@ private fun BookListCard(
                     onLongClick = { menuOpen = true },
                 ),
         ) {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
                     .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.Top,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                BookCoverThumbnail(
+                    coverPath = book.coverPath,
+                    title = book.title,
+                    placeholderLabel = stringResource(R.string.lib_book_cover_tag),
+                    modifier = Modifier
+                        .width(58.dp)
+                        .height(81.dp)
+                        .clip(RoundedCornerShape(10.dp)),
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    verticalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    BookCoverThumbnail(
-                        coverPath = book.coverPath,
-                        title = book.title,
-                        placeholderLabel = stringResource(R.string.lib_book_cover_tag),
-                        modifier = Modifier
-                            .width(58.dp)
-                            .aspectRatio(0.72f)
-                            .clip(RoundedCornerShape(10.dp)),
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top,
                     ) {
                         Text(
                             text = book.title,
                             style = MaterialTheme.typography.titleMediumEmphasized,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
+                        if (book.isFavorite) {
+                            Icon(
+                                imageVector = KotobyIcons.HeartFilled,
+                                contentDescription = stringResource(R.string.lib_favorite),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .size(18.dp),
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = stringResource(R.string.lib_page_number, book.displayPageNumber),
+                                text = if (book.pageCount > 0) {
+                                    stringResource(R.string.lib_page_of, book.displayPageNumber, book.pageCount)
+                                } else {
+                                    stringResource(R.string.lib_page_number, book.displayPageNumber)
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -1040,29 +1351,20 @@ private fun BookListCard(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
-                        if (book.author.isNotBlank()) {
-                            Text(
-                                text = book.author,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        LinearProgressIndicator(
+                            progress = { book.progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(50)),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                            strokeCap = StrokeCap.Round,
+                            gapSize = 0.dp,
+                            drawStopIndicator = {},
+                        )
                     }
                 }
-                LinearProgressIndicator(
-                    progress = { book.progress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(50)),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
-                    strokeCap = StrokeCap.Round,
-                    gapSize = 0.dp,
-                    drawStopIndicator = {},
-                )
             }
         }
         BookOverflowMenu(
@@ -1127,7 +1429,11 @@ private fun SearchResultCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = stringResource(R.string.lib_page_number, book.displayPageNumber),
+                        text = if (book.pageCount > 0) {
+                            stringResource(R.string.lib_page_of, book.displayPageNumber, book.pageCount)
+                        } else {
+                            stringResource(R.string.lib_page_number, book.displayPageNumber)
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1210,6 +1516,10 @@ private fun BookOverflowMenu(
     }
 }
 
+private val coverBitmapCache = object : LruCache<String, Bitmap>(12 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+}
+
 @Composable
 private fun BookCoverThumbnail(
     coverPath: String?,
@@ -1217,12 +1527,29 @@ private fun BookCoverThumbnail(
     modifier: Modifier = Modifier,
     placeholderLabel: String? = null,
 ) {
-    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = coverPath) {
-        value = if (coverPath.isNullOrBlank()) null
-        else withContext(Dispatchers.IO) {
+    val cachedInitial = remember(coverPath) {
+        if (coverPath.isNullOrBlank()) null
+        else coverBitmapCache.get(coverPath)?.takeIf { !it.isRecycled }
+    }
+    val bitmap by produceState<Bitmap?>(initialValue = cachedInitial, key1 = coverPath) {
+        if (coverPath.isNullOrBlank()) {
+            value = null
+            return@produceState
+        }
+        coverBitmapCache.get(coverPath)?.takeIf { !it.isRecycled }?.let {
+            value = it
+            return@produceState
+        }
+        value = withContext(Dispatchers.IO) {
             runCatching {
                 val f = File(coverPath)
-                if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
+                if (f.exists()) {
+                    BitmapFactory.decodeFile(f.absolutePath)?.also { decoded ->
+                        coverBitmapCache.put(coverPath, decoded)
+                    }
+                } else {
+                    null
+                }
             }.getOrNull()
         }
     }
@@ -1289,40 +1616,7 @@ private fun NoResultsRow() {
 }
 
 @Composable
-private fun CreateCollectionDialog(
-    onDismiss: () -> Unit,
-    onCreate: (String) -> Unit,
-) {
-    var name by rememberSaveable { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.lib_new_collection)) },
-        text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text(stringResource(R.string.lib_collection_name)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        },
-        confirmButton = {
-            Button(
-                onClick = { if (name.isNotBlank()) onCreate(name) },
-                enabled = name.isNotBlank(),
-                shapes = ButtonDefaults.shapes(),
-            ) {
-                Text(stringResource(R.string.lib_create))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.lib_cancel)) }
-        },
-    )
-}
-
-@Composable
-private fun RenameBookDialog(
+internal fun RenameBookDialog(
     currentTitle: String,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
@@ -1580,7 +1874,7 @@ private fun CollectionsFilterSheet(
                                 }
                                 IconButton(
                                     onClick = { onDeleteCollection(col.id) },
-                                    modifier = Modifier.size(36.dp),
+                                    modifier = Modifier.size(48.dp),
                                 ) {
                                     Icon(
                                         KotobyIcons.Delete,
@@ -1610,7 +1904,7 @@ private fun CollectionsFilterSheet(
 }
 
 @Composable
-private fun ManageBookCollectionsSheet(
+internal fun ManageBookCollectionsSheet(
     book: Book,
     collections: List<BookCollection>,
     onToggle: (Long, Boolean) -> Unit,
@@ -1671,7 +1965,7 @@ private fun ManageBookCollectionsSheet(
                             trailingContent = {
                                 IconButton(
                                     onClick = { onDeleteCollection(col.id) },
-                                    modifier = Modifier.size(36.dp),
+                                    modifier = Modifier.size(48.dp),
                                 ) {
                                     Icon(
                                         KotobyIcons.Delete,

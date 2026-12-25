@@ -8,6 +8,7 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <ft2build.h>
@@ -795,6 +796,9 @@ void buildStickyNoteAppearance(
 }
 
 std::vector<uint8_t> readFileBytes(const std::string &path) {
+    static std::map<std::string, std::vector<uint8_t>> cache;
+    auto it = cache.find(path);
+    if (it != cache.end()) return it->second;
     std::ifstream ifs(path, std::ios::binary | std::ios::ate);
     if (!ifs) return {};
     std::streamsize sz = ifs.tellg();
@@ -802,15 +806,25 @@ std::vector<uint8_t> readFileBytes(const std::string &path) {
     std::vector<uint8_t> buf(static_cast<size_t>(sz));
     ifs.seekg(0, std::ios::beg);
     if (!ifs.read(reinterpret_cast<char *>(buf.data()), sz)) return {};
+    cache[path] = buf;
     return buf;
 }
 
-pdf_obj *buildEmbeddedUnicodeFont(
+pdf_obj *getOrCreateArabicFontDescriptor(
     fz_context *ctx,
     pdf_document *doc,
-    const std::string &fontPath,
-    const std::map<uint16_t, std::pair<int, uint32_t>> &usedGlyphs
+    const std::string &fontPath
 ) {
+    // Reuse a single embedded FontDescriptor/FontFile2 per PDF document so adding multiple
+    // Arabic FreeText annotations does not duplicate the full TTF stream inside the file.
+    pdf_obj *root = pdf_dict_gets(ctx, pdf_trailer(ctx, doc), "Root");
+    if (root && pdf_is_dict(ctx, root)) {
+        pdf_obj *existingFd = pdf_dict_gets(ctx, root, "KotobyArabicFD");
+        if (existingFd && pdf_is_dict(ctx, existingFd) && pdf_dict_gets(ctx, existingFd, "FontFile2")) {
+            return pdf_keep_obj(ctx, existingFd);
+        }
+    }
+
     auto fontBytes = readFileBytes(fontPath);
     if (fontBytes.empty()) return nullptr;
 
@@ -848,11 +862,28 @@ pdf_obj *buildEmbeddedUnicodeFont(
     pdf_obj *fdRef = pdf_new_ref(ctx, doc, fd);
     pdf_drop_obj(ctx, fd);
 
+    if (root && pdf_is_dict(ctx, root)) {
+        int rootNum = pdf_to_num(ctx, root);
+        if (rootNum > 0) pdf_xref_ensure_incremental_object(ctx, doc, rootNum);
+        pdf_dict_puts_drop(ctx, root, "KotobyArabicFD", pdf_keep_obj(ctx, fdRef));
+    }
+    return fdRef;
+}
+
+pdf_obj *buildEmbeddedUnicodeFont(
+    fz_context *ctx,
+    pdf_document *doc,
+    const std::string &fontPath,
+    const std::map<uint16_t, std::tuple<int, uint32_t, uint32_t>> &usedGlyphs
+) {
+    pdf_obj *fdRef = getOrCreateArabicFontDescriptor(ctx, doc, fontPath);
+    if (!fdRef) return nullptr;
+
     pdf_obj *wArr = pdf_new_array(ctx, doc, static_cast<int>(usedGlyphs.size() * 2));
     for (const auto &entry : usedGlyphs) {
         pdf_array_push_drop(ctx, wArr, pdf_new_int(ctx, doc, entry.first));
         pdf_obj *single = pdf_new_array(ctx, doc, 1);
-        pdf_array_push_drop(ctx, single, pdf_new_int(ctx, doc, entry.second.first));
+        pdf_array_push_drop(ctx, single, pdf_new_int(ctx, doc, std::get<0>(entry.second)));
         pdf_array_push_drop(ctx, wArr, single);
     }
 
@@ -881,20 +912,28 @@ pdf_obj *buildEmbeddedUnicodeFont(
          << "/CMapName /Adobe-Identity-UCS def\n"
          << "/CMapType 2 def\n"
          << "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n";
+    auto appendUtf16Hex = [&](uint32_t u) {
+        char buf[16];
+        if (u <= 0xFFFF) {
+            snprintf(buf, sizeof(buf), "%04X", u);
+        } else {
+            uint32_t v = u - 0x10000;
+            uint16_t hi = static_cast<uint16_t>(0xD800 | (v >> 10));
+            uint16_t lo = static_cast<uint16_t>(0xDC00 | (v & 0x3FF));
+            snprintf(buf, sizeof(buf), "%04X%04X", hi, lo);
+        }
+        cmap << buf;
+    };
     if (!usedGlyphs.empty()) {
         cmap << usedGlyphs.size() << " beginbfchar\n";
         for (const auto &entry : usedGlyphs) {
-            char line[64];
-            uint32_t u = entry.second.second;
-            if (u <= 0xFFFF) {
-                snprintf(line, sizeof(line), "<%04X> <%04X>\n", entry.first, u);
-            } else {
-                uint32_t v = u - 0x10000;
-                uint16_t hi = static_cast<uint16_t>(0xD800 | (v >> 10));
-                uint16_t lo = static_cast<uint16_t>(0xDC00 | (v & 0x3FF));
-                snprintf(line, sizeof(line), "<%04X> <%04X%04X>\n", entry.first, hi, lo);
-            }
-            cmap << line;
+            char gidBuf[16];
+            snprintf(gidBuf, sizeof(gidBuf), "<%04X> <", entry.first);
+            cmap << gidBuf;
+            appendUtf16Hex(std::get<1>(entry.second));
+            uint32_t u2 = std::get<2>(entry.second);
+            if (u2 != 0) appendUtf16Hex(u2);
+            cmap << ">\n";
         }
         cmap << "endbfchar\n";
     }
@@ -941,21 +980,14 @@ void buildFreeTextAppearance(
     float alpha
 ) {
     float sz = std::clamp(fontSize, 8.f, 72.f);
-    fz_rect box = pdfRectIn;
-    if (box.x1 < box.x0) std::swap(box.x0, box.x1);
-    if (box.y1 < box.y0) std::swap(box.y0, box.y1);
-    float boxW = std::max(72.f, box.x1 - box.x0);
+    // Lay out FreeText in upright display page space so rotated PDF pages (/Rotate 90/180/270) render text upright.
+    fz_rect pageBox = pdfRectIn;
+    fz_transform_rect(&pageBox, &page->ctm);
+    if (pageBox.x1 < pageBox.x0) std::swap(pageBox.x0, pageBox.x1);
+    if (pageBox.y1 < pageBox.y0) std::swap(pageBox.y0, pageBox.y1);
+    float boxW = std::max(72.f, pageBox.x1 - pageBox.x0);
     float pad = hasBorder ? std::max(5.f, borderWidth + 3.f) : 4.f;
-    int maxChars = std::max(8, static_cast<int>((boxW - pad * 2.f) / (sz * 0.52f)));
-    auto lines = kotoby::wrapUtf8Text(text, maxChars);
-    if (lines.empty()) lines.emplace_back("");
-
     float lineH = sz * 1.45f;
-    float neededH = pad * 2.f + lines.size() * lineH;
-    float curH = box.y1 - box.y0;
-    if (neededH > curH) {
-        box.y0 = box.y1 - neededH;
-    }
 
     FT_Library ft = nullptr;
     FT_Face face = nullptr;
@@ -965,13 +997,24 @@ void buildFreeTextAppearance(
         FT_Select_Charmap(face, FT_ENCODING_UNICODE);
         FT_Set_Char_Size(face, 0, 1000 * 64, 72, 72);
 
+        auto measureCodepointPt = [&](uint32_t cp) -> float {
+            FT_UInt gid = FT_Get_Char_Index(face, cp);
+            int adv1000 = 500;
+            if (gid != 0 && FT_Load_Glyph(face, gid, FT_LOAD_NO_SCALE | FT_LOAD_NO_BITMAP) == 0 && face->units_per_EM > 0) {
+                adv1000 = static_cast<int>((static_cast<int64_t>(face->glyph->metrics.horiAdvance) * 1000) / face->units_per_EM);
+            }
+            return (adv1000 / 1000.f) * sz;
+        };
+        auto lines = kotoby::wrapUtf8TextByWidth(text, std::max(24.f, boxW - pad * 2.f), measureCodepointPt);
+        if (lines.empty()) lines.emplace_back("");
+
         struct LineData {
             std::vector<uint16_t> gids;
             float widthPt;
             bool isRtl;
         };
         std::vector<LineData> lineData;
-        std::map<uint16_t, std::pair<int, uint32_t>> usedGlyphs;
+        std::map<uint16_t, std::tuple<int, uint32_t, uint32_t>> usedGlyphs;
         float maxLineW = 0.f;
 
         for (const auto &ln : lines) {
@@ -995,7 +1038,7 @@ void buildFreeTextAppearance(
                 ld.gids.push_back(g16);
                 ld.widthPt += (adv1000 / 1000.f) * sz;
                 if (usedGlyphs.find(g16) == usedGlyphs.end()) {
-                    usedGlyphs[g16] = {adv1000, sc.logicalUnicode};
+                    usedGlyphs[g16] = {adv1000, sc.logicalUnicode, sc.logicalSecond};
                 }
             }
             maxLineW = std::max(maxLineW, ld.widthPt);
@@ -1003,16 +1046,28 @@ void buildFreeTextAppearance(
         }
 
         if (maxLineW + pad * 2.f > boxW) {
-            box.x1 = box.x0 + maxLineW + pad * 2.f;
-            boxW = box.x1 - box.x0;
+            pageBox.x1 = pageBox.x0 + maxLineW + pad * 2.f;
+            boxW = pageBox.x1 - pageBox.x0;
         }
+        float neededH = pad * 2.f + lines.size() * lineH;
+        float curH = pageBox.y1 - pageBox.y0;
+        if (neededH > curH) {
+            pageBox.y1 = pageBox.y0 + neededH;
+        }
+
+        fz_matrix invCtm;
+        fz_invert_matrix(&invCtm, &page->ctm);
+        fz_rect pdfBox = pageBox;
+        fz_transform_rect(&pdfBox, &invCtm);
+        if (pdfBox.x1 < pdfBox.x0) std::swap(pdfBox.x0, pdfBox.x1);
+        if (pdfBox.y1 < pdfBox.y0) std::swap(pdfBox.y0, pdfBox.y1);
 
         pdf_obj *fontRef = buildEmbeddedUnicodeFont(ctx, doc, fontPath, usedGlyphs);
         FT_Done_Face(face);
         FT_Done_FreeType(ft);
 
         if (fontRef) {
-            setAnnotRect(ctx, doc, page, annot, box);
+            setAnnotRect(ctx, doc, page, annot, pdfBox);
             pdf_dict_puts_drop(ctx, annot->obj, "Q", pdf_new_int(ctx, doc, std::clamp(quadding, 0, 2)));
 
             char daBuf[128];
@@ -1035,10 +1090,14 @@ void buildFreeTextAppearance(
                     appendFloat(ops, borderColor[1]); ops += " ";
                     appendFloat(ops, borderColor[2]); ops += " RG ";
                 }
-                appendFloat(ops, box.x0 + inset); ops += " ";
-                appendFloat(ops, box.y0 + inset); ops += " ";
-                appendFloat(ops, std::max(2.f, (box.x1 - box.x0) - bw)); ops += " ";
-                appendFloat(ops, std::max(2.f, (box.y1 - box.y0) - bw)); ops += " re ";
+                fz_point c0 = pageToPdf(page, {pageBox.x0 + inset, pageBox.y0 + inset});
+                fz_point c1 = pageToPdf(page, {pageBox.x1 - inset, pageBox.y0 + inset});
+                fz_point c2 = pageToPdf(page, {pageBox.x1 - inset, pageBox.y1 - inset});
+                fz_point c3 = pageToPdf(page, {pageBox.x0 + inset, pageBox.y1 - inset});
+                appendFloat(ops, c0.x); ops += " "; appendFloat(ops, c0.y); ops += " m ";
+                appendFloat(ops, c1.x); ops += " "; appendFloat(ops, c1.y); ops += " l ";
+                appendFloat(ops, c2.x); ops += " "; appendFloat(ops, c2.y); ops += " l ";
+                appendFloat(ops, c3.x); ops += " "; appendFloat(ops, c3.y); ops += " l h ";
                 if (hasFill && hasBorder) ops += "B\n";
                 else if (hasFill) ops += "f\n";
                 else ops += "S\n";
@@ -1049,27 +1108,33 @@ void buildFreeTextAppearance(
             appendFloat(ops, textColor[1]); ops += " ";
             appendFloat(ops, textColor[2]); ops += " rg /F0 ";
             appendFloat(ops, sz); ops += " Tf\n";
-            float curY = box.y1 - pad - sz * 0.92f;
+            // Linear part maps page-display (+X right, -Y up) into PDF user space for any /Rotate angle.
+            float ta = invCtm.a, tb = invCtm.b, tc = -invCtm.c, td = -invCtm.d;
+            float curPageY = pageBox.y0 + pad + sz * 0.92f;
             for (const auto &ld : lineData) {
-                float tx = box.x0 + pad;
+                float pageTx = pageBox.x0 + pad;
                 if (quadding == 2) {
-                    tx = std::max(box.x0 + pad, box.x1 - pad - ld.widthPt);
+                    pageTx = std::max(pageBox.x0 + pad, pageBox.x1 - pad - ld.widthPt);
                 } else if (quadding == 1) {
-                    tx = std::max(box.x0 + pad, box.x0 + (boxW - ld.widthPt) * 0.5f);
+                    pageTx = std::max(pageBox.x0 + pad, pageBox.x0 + (boxW - ld.widthPt) * 0.5f);
                 }
-                ops += "1 0 0 1 ";
-                appendFloat(ops, tx); ops += " ";
-                appendFloat(ops, curY); ops += " Tm <";
+                fz_point pdfPos = pageToPdf(page, {pageTx, curPageY});
+                appendFloat(ops, ta); ops += " ";
+                appendFloat(ops, tb); ops += " ";
+                appendFloat(ops, tc); ops += " ";
+                appendFloat(ops, td); ops += " ";
+                appendFloat(ops, pdfPos.x); ops += " ";
+                appendFloat(ops, pdfPos.y); ops += " Tm <";
                 for (uint16_t gid : ld.gids) {
                     char hx[8];
                     snprintf(hx, sizeof(hx), "%04X", gid);
                     ops += hx;
                 }
                 ops += "> Tj\n";
-                curY -= lineH;
+                curPageY += lineH;
             }
             ops += "ET Q\n";
-            setApStream(ctx, doc, annot, box, ops, std::clamp(alpha, 0.05f, 1.f), nullptr, fontRef);
+            setApStream(ctx, doc, annot, pdfBox, ops, std::clamp(alpha, 0.05f, 1.f), nullptr, fontRef);
             pdf_drop_obj(ctx, fontRef);
             return;
         }
@@ -1078,6 +1143,9 @@ void buildFreeTextAppearance(
         if (ft) FT_Done_FreeType(ft);
     }
 
+    fz_rect box = pdfRectIn;
+    if (box.x1 < box.x0) std::swap(box.x0, box.x1);
+    if (box.y1 < box.y0) std::swap(box.y0, box.y1);
     fz_point pos = pageToPdf(page, {box.x0, box.y0});
     float c[3] = {textColor[0], textColor[1], textColor[2]};
     pdf_set_free_text_details(ctx, doc, annot, &pos, const_cast<char *>(text.c_str()), const_cast<char *>("Helvetica"), sz, c);
@@ -1165,7 +1233,7 @@ void serializeAnnot(fz_context *ctx, pdf_document *doc, pdf_page *page, int page
 
     std::vector<float> quadNorm;
     pdf_obj *qpObj = pdf_dict_get(ctx, a->obj, PDF_NAME_QuadPoints);
-    if (qpObj) {
+    if (qpObj && pdf_is_array(ctx, qpObj)) {
         int qLen = pdf_array_len(ctx, qpObj);
         for (int i = 0; i + 7 < qLen; i += 8) {
             float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
@@ -1190,6 +1258,10 @@ void serializeAnnot(fz_context *ctx, pdf_document *doc, pdf_page *page, int page
         inkFlat.push_back(static_cast<float>(sCount));
         for (int s = 0; s < sCount; ++s) {
             pdf_obj *arc = pdf_array_get(ctx, inkObj, s);
+            if (!arc || !pdf_is_array(ctx, arc)) {
+                inkFlat.push_back(0.f);
+                continue;
+            }
             int aLen = pdf_array_len(ctx, arc) / 2;
             inkFlat.push_back(static_cast<float>(aLen));
             for (int p = 0; p < aLen; ++p) {
@@ -1367,7 +1439,7 @@ void MuPdfBridge::processRenderClean(CmdRequest &request, CmdResponse &response)
         .getInt(&w)
         .getInt(&h)
         .getFloatArray(&matrix, RENDER_MATRIX_SIZE);
-    if (!iter.isValid() || pageIdx >= pageCount || w == 0 || h == 0) {
+    if (!iter.isValid() || pageIdx >= pageCount || w == 0 || h == 0 || w > 4096 || h > 4096) {
         response.result = RES_BAD_REQ_DATA;
         return;
     }
@@ -1564,6 +1636,10 @@ void MuPdfBridge::processAddAnnot(CmdRequest &request, CmdResponse &response) {
 
     fz_annot_type fzType = FZ_ANNOT_TEXT;
     if (!iter.isValid() || pageIdx >= pageCount || !toFzAnnotType(static_cast<int>(type), &fzType)) {
+        response.result = RES_BAD_REQ_DATA;
+        return;
+    }
+    if ((type == ANNOT_TYPE_INK || type == ANNOT_TYPE_INK_HIGHLIGHT) && (inkFloatCount < 4 || !inkArr)) {
         response.result = RES_BAD_REQ_DATA;
         return;
     }
@@ -1814,7 +1890,7 @@ void MuPdfBridge::processUpdateAnnot(CmdRequest &request, CmdResponse &response)
                 pdf_set_markup_annot_quadpoints(ctx, pdf, annot, pageQuadPts.data(), static_cast<int>(pageQuadPts.size()));
             } else {
                 pdf_obj *qpObj = pdf_dict_get(ctx, annot->obj, PDF_NAME_QuadPoints);
-                if (qpObj) {
+                if (qpObj && pdf_is_array(ctx, qpObj)) {
                     int len = pdf_array_len(ctx, qpObj);
                     for (int i = 0; i + 1 < len; i += 2) {
                         pdfQuads.push_back({
@@ -1858,6 +1934,7 @@ void MuPdfBridge::processUpdateAnnot(CmdRequest &request, CmdResponse &response)
                     int sCount = pdf_array_len(ctx, inkObj);
                     for (int s = 0; s < sCount; ++s) {
                         pdf_obj *arc = pdf_array_get(ctx, inkObj, s);
+                        if (!arc || !pdf_is_array(ctx, arc)) continue;
                         int aLen = pdf_array_len(ctx, arc) / 2;
                         std::vector<fz_point> stroke;
                         for (int p = 0; p < aLen; ++p) {
@@ -1976,10 +2053,16 @@ void MuPdfBridge::processSavePdf(CmdRequest &request, CmdResponse &response) {
 
     uint8_t *outPathPtr = nullptr;
     uint32_t preferIncremental = 1;
+    uint32_t clearDirty = 1;
     CmdDataIterator iter(request.first);
     if (!iter.getByteArray(&outPathPtr).getInt(&preferIncremental).isValid() || !outPathPtr) {
         response.result = RES_BAD_REQ_DATA;
         return;
+    }
+    // Optional trailing clearDirty flag (0 when saving a separate copy).
+    uint32_t parsedClearDirty = 1;
+    if (iter.getInt(&parsedClearDirty).isValid()) {
+        clearDirty = parsedClearDirty;
     }
 
     std::string outPath = reinterpret_cast<const char *>(outPathPtr);
@@ -2024,6 +2107,8 @@ void MuPdfBridge::processSavePdf(CmdRequest &request, CmdResponse &response) {
         }
     }
 
-    pdf->dirty = 0;
+    if (clearDirty != 0) {
+        pdf->dirty = 0;
+    }
     response.addInt(savedIncrementally ? 1u : 0u);
 }

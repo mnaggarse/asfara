@@ -27,6 +27,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import java.io.IOException
 import javax.inject.Inject
@@ -49,7 +50,6 @@ interface SettingsRepository {
     suspend fun setDefaultColorMode(mode: PageColorMode)
     suspend fun setDefaultInvertImages(enabled: Boolean)
     suspend fun setKeepScreenOn(enabled: Boolean)
-    suspend fun setVolumeKeysPaging(enabled: Boolean)
     suspend fun setAnnotationAuthor(author: String)
     suspend fun saveAnnotationPrefs(prefs: AnnotationPreferences)
 }
@@ -72,7 +72,6 @@ class DataStoreSettingsRepository @Inject constructor(
         val COLOR_MODE = stringPreferencesKey("default_color_mode")
         val INVERT_IMAGES = booleanPreferencesKey("default_invert_images")
         val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
-        val VOLUME_KEYS = booleanPreferencesKey("volume_keys_paging")
         val ANNOT_AUTHOR = stringPreferencesKey("annotation_author")
         val ANNOT_PREFS_JSON = stringPreferencesKey("annotation_prefs_json")
     }
@@ -98,15 +97,16 @@ class DataStoreSettingsRepository @Inject constructor(
                 defaultColorMode = p[Keys.COLOR_MODE].enumOr(PageColorMode.DAY),
                 defaultInvertImages = p[Keys.INVERT_IMAGES] ?: false,
                 keepScreenOn = p[Keys.KEEP_SCREEN_ON] ?: true,
-                volumeKeysPaging = p[Keys.VOLUME_KEYS] ?: false,
                 annotationAuthor = p[Keys.ANNOT_AUTHOR]?.takeIf { it.isNotBlank() } ?: "Kotoby",
             )
         }
+        .distinctUntilChanged()
 
     override val annotationPrefs: Flow<AnnotationPreferences> = context.kotobyDataStore.data
         .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
-        .map { p ->
-            val raw = p[Keys.ANNOT_PREFS_JSON]
+        .map { p -> p[Keys.ANNOT_PREFS_JSON] }
+        .distinctUntilChanged()
+        .map { raw ->
             if (raw.isNullOrBlank()) AnnotationPreferences()
             else runCatching { json.decodeFromString<AnnotationPreferences>(raw) }.getOrDefault(AnnotationPreferences())
         }
@@ -157,10 +157,6 @@ class DataStoreSettingsRepository @Inject constructor(
 
     override suspend fun setKeepScreenOn(enabled: Boolean) {
         context.kotobyDataStore.edit { it[Keys.KEEP_SCREEN_ON] = enabled }
-    }
-
-    override suspend fun setVolumeKeysPaging(enabled: Boolean) {
-        context.kotobyDataStore.edit { it[Keys.VOLUME_KEYS] = enabled }
     }
 
     override suspend fun setAnnotationAuthor(author: String) {

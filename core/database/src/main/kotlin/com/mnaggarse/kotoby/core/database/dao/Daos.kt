@@ -4,7 +4,6 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
-import androidx.room.Update
 import com.mnaggarse.kotoby.core.database.entity.BookCollectionCrossRef
 import com.mnaggarse.kotoby.core.database.entity.BookEntity
 import com.mnaggarse.kotoby.core.database.entity.BookmarkEntity
@@ -30,9 +29,6 @@ interface BookDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertBook(book: BookEntity): Long
-
-    @Update
-    suspend fun updateBook(book: BookEntity)
 
     @Query("UPDATE books SET currentPage = :page, lastOpenedAtEpochMs = :timestamp WHERE id = :bookId")
     suspend fun updateProgress(bookId: Long, page: Int, timestamp: Long)
@@ -70,6 +66,12 @@ interface CollectionDao {
     @Query("SELECT * FROM book_collection_cross_ref")
     fun observeAllCrossRefs(): Flow<List<BookCollectionCrossRef>>
 
+    @Query("SELECT collectionId FROM book_collection_cross_ref WHERE bookId = :bookId")
+    fun observeCollectionIdsForBook(bookId: Long): Flow<List<Long>>
+
+    @Query("SELECT collectionId FROM book_collection_cross_ref WHERE bookId = :bookId")
+    suspend fun getCollectionIdsForBook(bookId: Long): List<Long>
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertCollection(collection: CollectionEntity): Long
 
@@ -96,7 +98,4 @@ interface BookmarkDao {
 
     @Query("DELETE FROM bookmarks WHERE id = :id")
     suspend fun deleteBookmarkById(id: Long)
-
-    @Query("DELETE FROM bookmarks WHERE bookId = :bookId AND pageIndex = :pageIndex")
-    suspend fun deleteBookmarkAtPage(bookId: Long, pageIndex: Int)
 }

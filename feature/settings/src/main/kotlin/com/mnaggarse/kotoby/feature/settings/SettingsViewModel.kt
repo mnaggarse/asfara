@@ -12,26 +12,77 @@ import com.mnaggarse.kotoby.core.model.PageScrollMode
 import com.mnaggarse.kotoby.core.model.PalettePreset
 import com.mnaggarse.kotoby.core.model.ReadingDirection
 import com.mnaggarse.kotoby.core.model.ThemeMode
+import com.mnaggarse.kotoby.core.readerengine.PdfEngineManager
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
+    val cacheSizeBytes: Long = 0L,
+    val isClearingCache: Boolean = false,
 )
+
+sealed interface SettingsEvent {
+    data class CacheCleared(val freedBytes: Long) : SettingsEvent
+}
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
+    private val pdfEngineManager: PdfEngineManager,
 ) : ViewModel() {
 
-    val uiState: StateFlow<SettingsUiState> = settingsRepository.settings
-        .map { SettingsUiState(settings = it) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
+    private val cacheSizeBytes = MutableStateFlow(0L)
+    private val isClearingCache = MutableStateFlow(false)
+    private val _events = MutableSharedFlow<SettingsEvent>(extraBufferCapacity = 4)
+    val events = _events.asSharedFlow()
+
+    val uiState: StateFlow<SettingsUiState> = combine(
+        settingsRepository.settings,
+        cacheSizeBytes,
+        isClearingCache,
+    ) { settings, cacheBytes, clearing ->
+        SettingsUiState(
+            settings = settings,
+            cacheSizeBytes = cacheBytes,
+            isClearingCache = clearing,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
+
+    init {
+        refreshCacheSize()
+    }
+
+    fun refreshCacheSize() {
+        viewModelScope.launch {
+            val bytes = withContext(Dispatchers.IO) { pdfEngineManager.getCacheSizeBytes() }
+            cacheSizeBytes.value = bytes
+        }
+    }
+
+    fun clearTemporaryCache() {
+        if (isClearingCache.value) return
+        viewModelScope.launch {
+            isClearingCache.value = true
+            try {
+                val freed = pdfEngineManager.clearTemporaryCache()
+                cacheSizeBytes.value = withContext(Dispatchers.IO) { pdfEngineManager.getCacheSizeBytes() }
+                _events.tryEmit(SettingsEvent.CacheCleared(freed))
+            } finally {
+                isClearingCache.value = false
+            }
+        }
+    }
 
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { settingsRepository.setThemeMode(mode) }
@@ -81,11 +132,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { settingsRepository.setKeepScreenOn(enabled) }
     }
 
-    fun setVolumeKeysPaging(enabled: Boolean) {
-        viewModelScope.launch { settingsRepository.setVolumeKeysPaging(enabled) }
-    }
-
     fun setAnnotationAuthor(author: String) {
-        viewModelScope.launch { settingsRepository.setAnnotationAuthor(author) }
+        viewModelScope.launch { settingsRepository.setAnnotationAuthor(author.take(64)) }
     }
 }

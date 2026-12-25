@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">كتبي</string>
+    <string name="open_pdf_failed">تعذّر فتح ملف الـ PDF المحدد.</string>
 </resources>

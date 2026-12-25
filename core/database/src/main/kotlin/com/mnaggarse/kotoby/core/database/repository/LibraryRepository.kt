@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
+import androidx.room.withTransaction
+import com.mnaggarse.kotoby.core.database.KotobyDatabase
 import com.mnaggarse.kotoby.core.database.dao.BookDao
 import com.mnaggarse.kotoby.core.database.dao.BookmarkDao
 import com.mnaggarse.kotoby.core.database.dao.CollectionDao
@@ -65,6 +67,7 @@ interface LibraryRepository {
 @Singleton
 class RoomLibraryRepository @Inject constructor(
     @param:ApplicationContext private val context: Context,
+    private val database: KotobyDatabase,
     private val bookDao: BookDao,
     private val collectionDao: CollectionDao,
     private val bookmarkDao: BookmarkDao,
@@ -77,8 +80,8 @@ class RoomLibraryRepository @Inject constructor(
         }
 
     override fun observeBook(bookId: Long): Flow<Book?> =
-        combine(bookDao.observeBook(bookId), collectionDao.observeAllCrossRefs()) { entity, refs ->
-            entity?.toDomain(refs.filter { it.bookId == bookId }.map { it.collectionId })
+        combine(bookDao.observeBook(bookId), collectionDao.observeCollectionIdsForBook(bookId)) { entity, colIds ->
+            entity?.toDomain(colIds)
         }
 
     override fun observeCollections(): Flow<List<BookCollection>> =
@@ -91,10 +94,10 @@ class RoomLibraryRepository @Inject constructor(
         bookmarkDao.observeBookmarksForBook(bookId).map { list -> list.map { it.toDomain() } }
 
     override suspend fun getBookById(bookId: Long): Book? =
-        bookDao.getBookById(bookId)?.toDomain()
+        bookDao.getBookById(bookId)?.let { it.toDomain(collectionDao.getCollectionIdsForBook(it.id)) }
 
     override suspend fun getBookByUri(uri: String): Book? =
-        bookDao.getBookByUri(uri)?.toDomain()
+        bookDao.getBookByUri(uri)?.let { it.toDomain(collectionDao.getCollectionIdsForBook(it.id)) }
 
     override suspend fun upsertBook(
         uri: String,
@@ -106,7 +109,19 @@ class RoomLibraryRepository @Inject constructor(
     ): Long = withContext(Dispatchers.IO) {
         val existing = bookDao.getBookByUri(uri)
         if (existing != null) {
-            bookDao.updateMetadata(existing.id, pageCount, title.ifBlank { existing.title }, author, coverPath ?: existing.coverPath)
+            val resolvedCover = coverPath ?: existing.coverPath
+            if (coverPath != null && existing.coverPath != null && existing.coverPath != coverPath) {
+                deleteCoverIfOwned(existing.coverPath)
+            }
+            // Preserve a custom renamed title when re-importing an existing book.
+            val resolvedTitle = existing.title.ifBlank { title.ifBlank { "Untitled PDF" } }
+            bookDao.updateMetadata(
+                bookId = existing.id,
+                pageCount = if (pageCount > 0) pageCount else existing.pageCount,
+                title = resolvedTitle,
+                author = author.ifBlank { existing.author },
+                coverPath = resolvedCover,
+            )
             existing.id
         } else {
             val entity = BookEntity(
@@ -118,7 +133,8 @@ class RoomLibraryRepository @Inject constructor(
                 fileSizeBytes = fileSizeBytes,
                 addedAtEpochMs = System.currentTimeMillis(),
             )
-            bookDao.insertBook(entity)
+            val insertedId = bookDao.insertBook(entity)
+            if (insertedId > 0L) insertedId else bookDao.getBookByUri(uri)?.id ?: -1L
         }
     }
 
@@ -126,8 +142,12 @@ class RoomLibraryRepository @Inject constructor(
         bookDao.updateProgress(bookId, pageIndex.coerceAtLeast(0), System.currentTimeMillis())
     }
 
-    override suspend fun updateCoverPath(bookId: Long, coverPath: String?) {
+    override suspend fun updateCoverPath(bookId: Long, coverPath: String?) = withContext(Dispatchers.IO) {
+        val oldPath = bookDao.getBookById(bookId)?.coverPath
         bookDao.updateCoverPath(bookId, coverPath)
+        if (oldPath != null && oldPath != coverPath) {
+            deleteCoverIfOwned(oldPath)
+        }
     }
 
     override suspend fun toggleFavorite(bookId: Long, favorite: Boolean) {
@@ -170,17 +190,29 @@ class RoomLibraryRepository @Inject constructor(
 
     override suspend fun removeBook(bookId: Long, revokePermission: Boolean) = withContext(Dispatchers.IO) {
         val entity = bookDao.getBookById(bookId) ?: return@withContext
-        entity.coverPath?.let { path ->
-            runCatching { File(path).delete() }
-        }
+        bookDao.deleteBookById(bookId)
+        deleteCoverIfOwned(entity.coverPath)
         if (revokePermission) {
+            val uri = Uri.parse(entity.uri)
+            val both = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             runCatching {
-                val uri = Uri.parse(entity.uri)
-                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                context.contentResolver.releasePersistableUriPermission(uri, flags)
+                context.contentResolver.releasePersistableUriPermission(uri, both)
+            }.onFailure {
+                runCatching { context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                runCatching { context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
             }
         }
-        bookDao.deleteBookById(bookId)
+    }
+
+    private fun deleteCoverIfOwned(path: String?) {
+        if (path.isNullOrBlank()) return
+        runCatching {
+            val coversDir = File(context.filesDir, "covers")
+            val file = File(path)
+            if (file.exists() && file.parentFile?.canonicalPath == coversDir.canonicalPath) {
+                file.delete()
+            }
+        }
     }
 
     /**
@@ -210,9 +242,9 @@ class RoomLibraryRepository @Inject constructor(
                 "content" -> {
                     if (DocumentsContract.isDocumentUri(context, uri)) {
                         val doc = DocumentFile.fromSingleUri(context, uri)
-                        if (doc == null || !doc.exists()) return true
+                        return doc == null || !doc.exists()
                     }
-                    // Verify stream can still be opened.
+                    // Verify stream can still be opened for non-document content URIs.
                     context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { false } ?: true
                 }
                 else -> false
@@ -220,7 +252,8 @@ class RoomLibraryRepository @Inject constructor(
         } catch (_: FileNotFoundException) {
             true
         } catch (_: SecurityException) {
-            true
+            // Do not delete books when URI grants are temporarily revoked or non-persistable.
+            false
         } catch (_: IllegalArgumentException) {
             true
         } catch (_: Exception) {
@@ -249,23 +282,24 @@ class RoomLibraryRepository @Inject constructor(
         }
     }
 
-    override suspend fun toggleBookmark(bookId: Long, pageIndex: Int, label: String): Boolean {
-        val existing = bookmarkDao.getBookmark(bookId, pageIndex)
-        return if (existing != null) {
-            bookmarkDao.deleteBookmarkById(existing.id)
-            false
-        } else {
-            bookmarkDao.insertBookmark(
-                BookmarkEntity(
-                    bookId = bookId,
-                    pageIndex = pageIndex,
-                    label = label,
-                    createdAtEpochMs = System.currentTimeMillis(),
-                ),
-            )
-            true
+    override suspend fun toggleBookmark(bookId: Long, pageIndex: Int, label: String): Boolean =
+        database.withTransaction {
+            val existing = bookmarkDao.getBookmark(bookId, pageIndex)
+            if (existing != null) {
+                bookmarkDao.deleteBookmarkById(existing.id)
+                false
+            } else {
+                bookmarkDao.insertBookmark(
+                    BookmarkEntity(
+                        bookId = bookId,
+                        pageIndex = pageIndex,
+                        label = label,
+                        createdAtEpochMs = System.currentTimeMillis(),
+                    ),
+                )
+                true
+            }
         }
-    }
 
     override suspend fun deleteBookmark(bookmarkId: Long) {
         bookmarkDao.deleteBookmarkById(bookmarkId)

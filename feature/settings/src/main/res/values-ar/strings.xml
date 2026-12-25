@@ -11,6 +11,7 @@
     <string name="set_dynamic_color">الألوان الديناميكية</string>
     <string name="set_dynamic_color_desc">استلهام الألوان من خلفية الجهاز (Android 12+)</string>
     <string name="set_palette">لوحة الألوان</string>
+    <string name="set_palette_dynamic_hint">عطّل الألوان الديناميكية لاستخدام لوحة ألوان مخصصة.</string>
     <string name="set_palette_warm">أدبي دافئ</string>
     <string name="set_palette_slate">أزرق حبري</string>
     <string name="set_palette_sage">أخضر هادئ</string>
@@ -43,7 +44,11 @@
     <string name="set_page_custom">مخصص</string>
     <string name="set_invert_images">عكس الصور في الأوضاع الداكنة</string>
     <string name="set_keep_screen_on">إبقاء الشاشة مضاءة</string>
-    <string name="set_volume_keys">تقليب الصفحات بأزرار الصوت</string>
+    <string name="set_section_storage">التخزين والكاش</string>
+    <string name="set_cache_title">الملفات المؤقتة</string>
+    <string name="set_cache_empty">0 بايت</string>
+    <string name="set_clear_cache">مسح</string>
+    <string name="set_cache_cleared">تم مسح %1$s من الملفات المؤقتة</string>
     <string name="set_section_annotations">التظليلات والتعليقات</string>
     <string name="set_annot_author">اسم المؤلف</string>
     <string name="set_annot_author_desc">يُكتب في حقل /T داخل الـ PDF للتعليقات والملاحظات</string>
@@ -51,7 +56,7 @@
     <string name="set_save">حفظ</string>
     <string name="set_cancel">إلغاء</string>
     <string name="set_section_about">حول التطبيق</string>
-    <string name="set_version">الإصدار 1.0.0</string>
+    <string name="set_version">الإصدار %1$s</string>
     <string name="set_licenses">التراخيص مفتوحة المصدر</string>
     <string name="set_licenses_desc">OpenReadEra / erapdf (AGPL-3.0) · IBM Plex Sans Arabic (SIL OFL 1.1)</string>
     <string name="set_licenses_body">يستخدم تطبيق كتبي البرمجيات مفتوحة المصدر التالية:\n\n• مشروع OpenReadEra (EraPDF / MuPDF / orecrop / FreeType / libjpeg-turbo / jbig2dec / OpenJPEG)\nمرخّص تحت GNU AGPL-3.0-or-later. المصدر الأصلي: https://readera.org/book-reader/OpenReadEra\nيعمل في عملية منفصلة معزولة.\n\n• خط IBM Plex Sans Arabic\nمرخّص تحت SIL Open Font License 1.1.\n\n• AndroidX, Jetpack Compose Material 3 Expressive, Room, DataStore &amp; Hilt\nمرخّصة تحت Apache License 2.0.</string>

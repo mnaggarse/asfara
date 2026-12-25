@@ -19,7 +19,7 @@ object KotobyIcons {
             autoMirror = autoMirror,
         ).apply(builder).build()
 
-    private fun ImageVector.Builder.filled(pathData: String, block: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit) {
+    private fun ImageVector.Builder.filled(block: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit) {
         path(fill = SolidColor(Color.Black), pathBuilder = block)
     }
 
@@ -189,7 +189,7 @@ object KotobyIcons {
 
     val HeartFilled: ImageVector by lazy {
         vec("HeartFilled") {
-            filled("heart") {
+            filled {
                 moveTo(12f, 21.23f)
                 lineToRelative(-7.78f, -7.78f)
                 arcToRelative(5.5f, 5.5f, 0f, false, true, 7.78f, -7.78f)
@@ -228,47 +228,6 @@ object KotobyIcons {
                 moveTo(10f, 11f); lineTo(10f, 17f)
                 moveTo(14f, 11f); lineTo(14f, 17f)
             }
-        }
-    }
-
-    val MoreVert: ImageVector by lazy {
-        vec("MoreVert") {
-            filled("m1") { moveTo(12f, 5f); arcToRelative(1.6f, 1.6f, 0f, true, false, 0f, 3.2f); arcToRelative(1.6f, 1.6f, 0f, true, false, 0f, -3.2f) }
-            filled("m2") { moveTo(12f, 10.4f); arcToRelative(1.6f, 1.6f, 0f, true, false, 0f, 3.2f); arcToRelative(1.6f, 1.6f, 0f, true, false, 0f, -3.2f) }
-            filled("m3") { moveTo(12f, 15.8f); arcToRelative(1.6f, 1.6f, 0f, true, false, 0f, 3.2f); arcToRelative(1.6f, 1.6f, 0f, true, false, 0f, -3.2f) }
-        }
-    }
-
-    val Play: ImageVector by lazy {
-        vec("Play", autoMirror = true) {
-            filled("play") { moveTo(7f, 5f); lineTo(19f, 12f); lineTo(7f, 19f); close() }
-        }
-    }
-
-    val Crop: ImageVector by lazy {
-        vec("Crop") {
-            stroked(2f) {
-                moveTo(6f, 2f); verticalLineTo(16f); arcToRelative(2f, 2f, 0f, false, false, 2f, 2f); horizontalLineTo(22f)
-                moveTo(18f, 22f); verticalLineTo(8f); arcToRelative(2f, 2f, 0f, false, false, -2f, -2f); horizontalLineTo(2f)
-            }
-        }
-    }
-
-    val Palette: ImageVector by lazy {
-        vec("Palette") {
-            stroked(1.9f) {
-                moveTo(12f, 22f)
-                arcToRelative(10f, 10f, 0f, true, true, 10f, -10f)
-                curveToRelative(0f, 2.76f, -2.24f, 4f, -4f, 4f)
-                horizontalLineToRelative(-2f)
-                arcToRelative(2f, 2f, 0f, false, false, -2f, 2f)
-                curveToRelative(0f, 1.1f, 0.9f, 2f, 0.9f, 2f)
-                curveToRelative(0f, 1.1f, -1.2f, 2f, -2.9f, 2f)
-                close()
-            }
-            filled("d1") { moveTo(7.5f, 11.5f); arcToRelative(1.1f, 1.1f, 0f, true, false, 0f, 2.2f); arcToRelative(1.1f, 1.1f, 0f, true, false, 0f, -2.2f) }
-            filled("d2") { moveTo(10.5f, 7f); arcToRelative(1.1f, 1.1f, 0f, true, false, 0f, 2.2f); arcToRelative(1.1f, 1.1f, 0f, true, false, 0f, -2.2f) }
-            filled("d3") { moveTo(15f, 7.5f); arcToRelative(1.1f, 1.1f, 0f, true, false, 0f, 2.2f); arcToRelative(1.1f, 1.1f, 0f, true, false, 0f, -2.2f) }
         }
     }
 
@@ -377,7 +336,7 @@ object KotobyIcons {
 
     val BookmarkFilled: ImageVector by lazy {
         vec("BookmarkFilled") {
-            filled("bm") {
+            filled {
                 moveTo(6f, 3f); horizontalLineTo(18f); verticalLineTo(21f); lineTo(12f, 17f); lineTo(6f, 21f); close()
             }
         }
@@ -392,17 +351,6 @@ object KotobyIcons {
                 moveTo(4f, 6f); lineTo(5f, 6f)
                 moveTo(4f, 12f); lineTo(5f, 12f)
                 moveTo(4f, 18f); lineTo(5f, 18f)
-            }
-        }
-    }
-
-    val Reflow: ImageVector by lazy {
-        vec("Reflow") {
-            stroked(2f) {
-                moveTo(4f, 6f); lineTo(20f, 6f)
-                moveTo(4f, 11f); lineTo(16f, 11f)
-                moveTo(4f, 16f); lineTo(20f, 16f)
-                moveTo(4f, 20f); lineTo(12f, 20f)
             }
         }
     }
@@ -428,60 +376,15 @@ object KotobyIcons {
         }
     }
 
-    val Save: ImageVector by lazy {
-        vec("Save") {
-            stroked(1.9f) {
-                moveTo(19f, 21f); horizontalLineTo(5f); arcToRelative(2f, 2f, 0f, false, true, -2f, -2f)
-                verticalLineTo(5f); arcToRelative(2f, 2f, 0f, false, true, 2f, -2f)
-                horizontalLineTo(16f); lineTo(21f, 8f); verticalLineTo(19f)
-                arcToRelative(2f, 2f, 0f, false, true, -2f, 2f); close()
-                moveTo(17f, 21f); verticalLineTo(13f); horizontalLineTo(7f); verticalLineTo(21f)
-                moveTo(7f, 3f); verticalLineTo(8f); horizontalLineTo(15f)
-            }
-        }
-    }
-
     val Check: ImageVector by lazy {
         vec("Check") {
             stroked(2.2f) { moveTo(5f, 12f); lineTo(10f, 17f); lineTo(19f, 7f) }
         }
     }
 
-    val Brightness: ImageVector by lazy {
-        vec("Brightness") {
-            stroked(1.9f) {
-                moveTo(12f, 8f); arcToRelative(4f, 4f, 0f, true, false, 0f, 8f); arcToRelative(4f, 4f, 0f, true, false, 0f, -8f)
-                moveTo(12f, 2f); lineTo(12f, 4f)
-                moveTo(12f, 20f); lineTo(12f, 22f)
-                moveTo(4.9f, 4.9f); lineTo(6.3f, 6.3f)
-                moveTo(17.7f, 17.7f); lineTo(19.1f, 19.1f)
-                moveTo(2f, 12f); lineTo(4f, 12f)
-                moveTo(20f, 12f); lineTo(22f, 12f)
-                moveTo(4.9f, 19.1f); lineTo(6.3f, 17.7f)
-                moveTo(17.7f, 6.3f); lineTo(19.1f, 4.9f)
-            }
-        }
-    }
-
-    val SelectText: ImageVector by lazy {
-        vec("SelectText") {
-            stroked(1.9f) {
-                moveTo(4f, 7f); lineTo(4f, 5f); lineTo(20f, 5f); lineTo(20f, 7f)
-                moveTo(9f, 19f); lineTo(15f, 19f)
-                moveTo(12f, 5f); lineTo(12f, 19f)
-            }
-        }
-    }
-
     val ChevronRight: ImageVector by lazy {
         vec("ChevronRight", autoMirror = true) {
             stroked(2f) { moveTo(9f, 6f); lineTo(15f, 12f); lineTo(9f, 18f) }
-        }
-    }
-
-    val ChevronDown: ImageVector by lazy {
-        vec("ChevronDown") {
-            stroked(2f) { moveTo(6f, 9f); lineTo(12f, 15f); lineTo(18f, 9f) }
         }
     }
 
@@ -554,24 +457,6 @@ object KotobyIcons {
             stroked(2f) {
                 moveTo(5f, 19f); lineTo(19f, 5f)
                 moveTo(11f, 5f); horizontalLineTo(19f); verticalLineTo(13f)
-            }
-        }
-    }
-
-    val Reply: ImageVector by lazy {
-        vec("Reply") {
-            stroked(1.9f) {
-                moveTo(21f, 15f)
-                arcToRelative(2f, 2f, 0f, false, true, -2f, 2f)
-                horizontalLineTo(7f)
-                lineTo(3f, 21f)
-                verticalLineTo(5f)
-                arcToRelative(2f, 2f, 0f, false, true, 2f, -2f)
-                horizontalLineTo(19f)
-                arcToRelative(2f, 2f, 0f, false, true, 2f, 2f)
-                close()
-                moveTo(8f, 8f); lineTo(16f, 8f)
-                moveTo(8f, 12f); lineTo(13f, 12f)
             }
         }
     }

@@ -73,7 +73,7 @@
   - **بحث داخل الكتاب** مع تطبيع الأحرف العربية (تجاهل التشكيل والتطويل، توحيد الألف والياء والتاء المربوطة).
   - **وضع إعادة التدفق (`PDF Reflow`)** مع التحكم بحجم الخط ودعم اتجاه كل فقرة (`RTL`/`LTR`).
   - تحديد النص والنسخ والمشاركة والتظليل السريع.
-  - دعم **إبقاء الشاشة مضاءة** وتقليب الصفحات بـ **أزرار الصوت**.
+  - دعم **إبقاء الشاشة مضاءة**.
   - دعم **ملفات PDF المحمية بكلمة مرور**.
 
 ### 3. التظليل والتعليقات القياسية داخل الـ PDF
@@ -97,11 +97,11 @@
 
 ### 4. الإعدادات (`:feature:settings`)
 منظمة في **7 قوائم مقسمة (`SegmentedListItem`)** بخلفية واضحة التباين (`surfaceContainer`) وحركات نابضية:
-1. **المظهر والسمة**: الوضع (`النظام / فاتح / داكن / OLED`)، الألوان الديناميكية (`Android 12+`)، و3 لوحات ألوان (**أدبي دافئ / أزرق حبري / أخضر هادئ**).
-2. **اللغة**: قائمة اختيار منسدلة (`Select` / `DropdownMenu`) بين **النظام / العربية / English** مع تبديل فوري عبر `AppCompatDelegate`.
+1. **المظهر والسمة**: الوضع (`النظام / فاتح / داكن / OLED`)، الألوان الديناميكية (`Android 12+`)، و5 لوحات ألوان (**أدبي دافئ / أزرق حبري / أخضر هادئ / توتي داكن / فيروزي محيطي**).
+2. **اللغة**: قائمة اختيار سفلية (`ModalBottomSheet`) بين **النظام / العربية / English** مع تبديل فوري عبر `AppCompatDelegate`.
 3. **التصفح والتخطيط**: وضع التصفح واتجاه القراءة الافتراضيان.
 4. **ألوان الصفحات والقص**: لون الصفحات الافتراضي، القص التلقائي، عكس الصور.
-5. **الشاشة والتحكم**: إبقاء الشاشة مضاءة، تقليب الصفحات بأزرار الصوت.
+5. **الشاشة والتحكم**: إبقاء الشاشة مضاءة.
 6. **التخزين والكاش**: عرض حجم الملفات المؤقتة وزر مسحها.
 7. **حول التطبيق**: رقم الإصدار والتراخيص مفتوحة المصدر (`AGPL-3.0-or-later`, `SIL OFL 1.1`, `Apache 2.0`).
 
@@ -259,12 +259,8 @@ Kotoby/
 4. **جهاز أندرويد فعلي بمعمارية `arm64-v8a`** (بسبب اقتصار `abiFilters` على `arm64-v8a`).
    > لتجربته على محاكي `x86_64`، أضف `"x86_64"` إلى `abiFilters` في `app/build.gradle.kts` و`core/reader-engine/build.gradle.kts` و`core/reader-engine/src/main/cpp/Application.mk`.
 
-> [!IMPORTANT]
-> يوجد حالياً مسار ثابت لـ `ndkDir` داخل [core/reader-engine/build.gradle.kts](core/reader-engine/build.gradle.kts):
-> ```kotlin
-> val ndkDir = "/home/mahmoud/Android/Sdk/ndk/27.3.13750724"
-> ```
-> **عدّل هذا السطر ليطابق مسار الـ NDK على جهازك** قبل تشغيل البناء (مثلاً على Windows: `C:/Users/<User>/AppData/Local/Android/Sdk/ndk/27.3.13750724` أو على macOS: `/Users/<User>/Library/Android/sdk/ndk/27.3.13750724`).
+> [!TIP]
+> يقرأ [core/reader-engine/build.gradle.kts](core/reader-engine/build.gradle.kts) مسار الـ NDK تلقائياً من `ndk.dir` أو `sdk.dir` في `local.properties` أو من متغيري البيئة `ANDROID_NDK_HOME` / `ANDROID_HOME`. تأكد من تثبيت الإصدار **`27.3.13750724`**.
 
 ---
 
@@ -375,8 +371,9 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## ملاحظات حالية وخارطة الطريق
 
-- [ ] استبدال مسار `ndkDir` الثابت في `core/reader-engine/build.gradle.kts` بقراءة تلقائية من `local.properties` / `ANDROID_NDK_HOME` / `android.ndkDirectory`.
-- [ ] إضافة ملف `LICENSE` رسمي وتوقيع إصدارات GitHub Releases.
+- [x] استبدال مسار `ndkDir` الثابت في `core/reader-engine/build.gradle.kts` بقراءة تلقائية من `local.properties` / `ANDROID_NDK_HOME` / `ANDROID_HOME`.
+- [x] إضافة ملف `LICENSE` رسمي (`GNU AGPL-3.0-or-later`).
+- [ ] إعداد توقيع إصدارات GitHub Releases.
 - [ ] إزالة تحذيرات الإهلاك الطفيفة (`hiltViewModel` من الحزمة الجديدة، `rememberTransformableState` مع `centroid`، و`rememberBottomSheetState`).
 - [ ] إضافة اختبارات وحدة للـ C++ (`ArabicShaper.cpp`) و`LibraryViewModel` و`ReaderViewModel` و`RoomLibraryRepository.pruneMissingBooks()`.
 - [ ] التحقق العملي من الحالات الحدية لـ BiDi في `FreeText` والملفات المدوّرة (`Rotate`) على جهاز فعلي.
