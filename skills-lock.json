@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "m3-expressive-compose": {
+      "commit": "816a53d2e4ee9e4b5d6d2b075e9fd1785277f982",
+      "computedHash": "b859dbd264245792211c8366ea66fd6e734efce699652acbcfb2bc935f4e4ff8",
+      "skillPath": "skills/m3-expressive-compose/SKILL.md",
+      "source": "sanikantv/m3-expressive-skill",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
