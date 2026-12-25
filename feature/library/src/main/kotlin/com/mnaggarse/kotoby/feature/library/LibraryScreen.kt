@@ -28,9 +28,11 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -52,6 +54,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExpandedFullScreenSearchBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -60,10 +63,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SearchBarDefaults
+import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -73,6 +81,7 @@ import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberSearchBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -97,6 +106,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -134,10 +145,11 @@ fun LibraryScreen(
     val searchFieldState = rememberTextFieldState(initialText = state.searchQuery)
 
     var optionsMenuExpanded by remember { mutableStateOf(false) }
+    var showCollectionsSheet by rememberSaveable { mutableStateOf(false) }
     var showCreateCollectionDialog by rememberSaveable { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<Book?>(null) }
     var removeTarget by remember { mutableStateOf<Book?>(null) }
-    var collectionTarget by remember { mutableStateOf<Book?>(null) }
+    var collectionTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val pickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
@@ -219,6 +231,29 @@ fun LibraryScreen(
                             ),
                         ) {
                             Icon(KotobyIcons.Search, contentDescription = stringResource(R.string.lib_search))
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        val collectionActive = state.activeCollectionId != null
+                        FilledTonalIconButton(
+                            onClick = { showCollectionsSheet = true },
+                            shapes = IconButtonDefaults.shapes(),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = if (collectionActive) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainer
+                                },
+                                contentColor = if (collectionActive) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = KotobyIcons.Folder,
+                                contentDescription = stringResource(R.string.lib_manage_collections),
+                            )
                         }
                         Spacer(Modifier.width(4.dp))
                         val favoritesActive = state.activeFilter == BookFilter.FAVORITES
@@ -419,7 +454,7 @@ fun LibraryScreen(
                                             onClick = { onOpenBook(book.id) },
                                             onFavoriteClick = { viewModel.toggleFavorite(book) },
                                             onRename = { renameTarget = book },
-                                            onManageCollections = { collectionTarget = book },
+                                            onManageCollections = { collectionTargetId = book.id },
                                             onRemove = { removeTarget = book },
                                             modifier = Modifier.animateItem(
                                                 placementSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
@@ -450,7 +485,7 @@ fun LibraryScreen(
                                             onClick = { onOpenBook(book.id) },
                                             onFavoriteClick = { viewModel.toggleFavorite(book) },
                                             onRename = { renameTarget = book },
-                                            onManageCollections = { collectionTarget = book },
+                                            onManageCollections = { collectionTargetId = book.id },
                                             onRemove = { removeTarget = book },
                                             modifier = Modifier.animateItem(
                                                 placementSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
@@ -596,15 +631,35 @@ fun LibraryScreen(
         )
     }
 
-    collectionTarget?.let { target ->
-        ManageBookCollectionsDialog(
-            book = target,
+    if (showCollectionsSheet) {
+        CollectionsFilterSheet(
+            allBooksCount = state.allBooks.size,
             collections = state.collections,
-            onToggle = { colId, included -> viewModel.setBookInCollection(target.id, colId, included) },
-            onCreateCollection = { name -> viewModel.createCollection(name) },
-            onDeleteCollection = { colId -> viewModel.deleteCollection(colId) },
-            onDismiss = { collectionTarget = null },
+            activeCollectionId = state.activeCollectionId,
+            onSelectCollection = { colId ->
+                viewModel.selectCollection(colId)
+                showCollectionsSheet = false
+            },
+            onCreateCollection = viewModel::createCollection,
+            onDeleteCollection = viewModel::deleteCollection,
+            onDismiss = { showCollectionsSheet = false },
         )
+    }
+
+    collectionTargetId?.let { targetId ->
+        val liveBook = state.allBooks.firstOrNull { it.id == targetId }
+        if (liveBook != null) {
+            ManageBookCollectionsSheet(
+                book = liveBook,
+                collections = state.collections,
+                onToggle = { colId, included -> viewModel.setBookInCollection(liveBook.id, colId, included) },
+                onCreateCollection = viewModel::createCollection,
+                onDeleteCollection = viewModel::deleteCollection,
+                onDismiss = { collectionTargetId = null },
+            )
+        } else {
+            collectionTargetId = null
+        }
     }
 }
 
@@ -1298,7 +1353,262 @@ private fun RenameBookDialog(
 }
 
 @Composable
-private fun ManageBookCollectionsDialog(
+private fun CollectionSheetHeader(
+    title: String,
+    subtitle: String? = null,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            shape = MaterialTheme.shapes.large,
+            modifier = Modifier.size(44.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = KotobyIcons.Folder,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLargeEmphasized,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreateCollectionInputRow(
+    onCreateCollection: (String) -> Unit,
+) {
+    var newName by rememberSaveable { mutableStateOf("") }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        OutlinedTextField(
+            value = newName,
+            onValueChange = { newName = it },
+            placeholder = { Text(stringResource(R.string.lib_collection_name)) },
+            singleLine = true,
+            shape = MaterialTheme.shapes.large,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+            ),
+            modifier = Modifier.weight(1f),
+        )
+        FilledIconButton(
+            onClick = {
+                val trimmed = newName.trim()
+                if (trimmed.isNotEmpty()) {
+                    onCreateCollection(trimmed)
+                    newName = ""
+                }
+            },
+            enabled = newName.isNotBlank(),
+            shapes = IconButtonDefaults.shapes(),
+            modifier = Modifier.size(52.dp),
+        ) {
+            Icon(KotobyIcons.Add, contentDescription = stringResource(R.string.lib_create))
+        }
+    }
+}
+
+@Composable
+private fun CollectionsEmptyBox() {
+    Surface(
+        shape = MaterialTheme.shapes.largeIncreased,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.size(48.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = KotobyIcons.Folder,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+            Text(
+                text = stringResource(R.string.lib_no_collections),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CollectionsFilterSheet(
+    allBooksCount: Int,
+    collections: List<BookCollection>,
+    activeCollectionId: Long?,
+    onSelectCollection: (Long?) -> Unit,
+    onCreateCollection: (String) -> Unit,
+    onDeleteCollection: (Long) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            CollectionSheetHeader(
+                title = stringResource(R.string.lib_manage_collections),
+                subtitle = if (collections.isNotEmpty()) {
+                    stringResource(R.string.lib_collections_count, collections.size)
+                } else null,
+            )
+
+            CreateCollectionInputRow(onCreateCollection = onCreateCollection)
+
+            val totalRows = 1 + collections.size
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+            ) {
+                val allSelected = activeCollectionId == null
+                SegmentedListItem(
+                    onClick = { onSelectCollection(null) },
+                    shapes = ListItemDefaults.segmentedShapes(index = 0, count = totalRows),
+                    colors = ListItemDefaults.segmentedColors(
+                        containerColor = if (allSelected) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        },
+                    ),
+                    leadingContent = {
+                        Icon(
+                            imageVector = KotobyIcons.Book,
+                            contentDescription = null,
+                            tint = if (allSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    supportingContent = { Text(stringResource(R.string.lib_collection_book_count, allBooksCount)) },
+                    trailingContent = if (allSelected) {
+                        { Icon(KotobyIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                    } else null,
+                ) {
+                    Text(
+                        text = stringResource(R.string.lib_all_books),
+                        style = if (allSelected) MaterialTheme.typography.titleSmallEmphasized else MaterialTheme.typography.bodyLarge,
+                    )
+                }
+
+                collections.forEachIndexed { i, col ->
+                    val isSelected = activeCollectionId == col.id
+                    SegmentedListItem(
+                        onClick = { onSelectCollection(col.id) },
+                        shapes = ListItemDefaults.segmentedShapes(index = i + 1, count = totalRows),
+                        colors = ListItemDefaults.segmentedColors(
+                            containerColor = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer
+                            },
+                        ),
+                        leadingContent = {
+                            Icon(
+                                imageVector = KotobyIcons.Folder,
+                                contentDescription = null,
+                                tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        supportingContent = { Text(stringResource(R.string.lib_collection_book_count, col.bookCount)) },
+                        trailingContent = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isSelected) {
+                                    Icon(
+                                        KotobyIcons.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(end = 4.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDeleteCollection(col.id) },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        KotobyIcons.Delete,
+                                        contentDescription = stringResource(R.string.lib_delete_collection),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        },
+                    ) {
+                        Text(
+                            text = col.name,
+                            style = if (isSelected) MaterialTheme.typography.titleSmallEmphasized else MaterialTheme.typography.bodyLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            if (collections.isEmpty()) {
+                CollectionsEmptyBox()
+            }
+        }
+    }
+}
+
+@Composable
+private fun ManageBookCollectionsSheet(
     book: Book,
     collections: List<BookCollection>,
     onToggle: (Long, Boolean) -> Unit,
@@ -1306,67 +1616,97 @@ private fun ManageBookCollectionsDialog(
     onDeleteCollection: (Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var newName by rememberSaveable { mutableStateOf("") }
-    AlertDialog(
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.lib_manage_collections)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            CollectionSheetHeader(
+                title = stringResource(R.string.lib_manage_collections),
+                subtitle = book.title,
+            )
+
+            CreateCollectionInputRow(onCreateCollection = onCreateCollection)
+
+            if (collections.isEmpty()) {
+                CollectionsEmptyBox()
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
                 ) {
-                    OutlinedTextField(
-                        value = newName,
-                        onValueChange = { newName = it },
-                        placeholder = { Text(stringResource(R.string.lib_collection_name)) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(
-                        onClick = {
-                            if (newName.isNotBlank()) {
-                                onCreateCollection(newName)
-                                newName = ""
-                            }
-                        },
-                        enabled = newName.isNotBlank(),
-                    ) {
-                        Icon(KotobyIcons.Add, contentDescription = stringResource(R.string.lib_create))
-                    }
-                }
-                if (collections.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.lib_no_collections),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    collections.forEach { col ->
+                    collections.forEachIndexed { index, col ->
                         val checked = col.id in book.collectionIds
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onToggle(col.id, !checked) }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        SegmentedListItem(
+                            onClick = { onToggle(col.id, !checked) },
+                            shapes = ListItemDefaults.segmentedShapes(index = index, count = collections.size),
+                            colors = ListItemDefaults.segmentedColors(
+                                containerColor = if (checked) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainer
+                                },
+                            ),
+                            leadingContent = {
+                                Checkbox(checked = checked, onCheckedChange = null)
+                            },
+                            supportingContent = {
+                                Text(stringResource(R.string.lib_collection_book_count, col.bookCount))
+                            },
+                            trailingContent = {
+                                IconButton(
+                                    onClick = { onDeleteCollection(col.id) },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        KotobyIcons.Delete,
+                                        contentDescription = stringResource(R.string.lib_delete_collection),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            },
+                            modifier = Modifier.semantics {
+                                role = Role.Checkbox
+                                toggleableState = ToggleableState(checked)
+                            },
                         ) {
-                            Checkbox(checked = checked, onCheckedChange = { onToggle(col.id, it) })
-                            Text(col.name, modifier = Modifier.weight(1f))
-                            IconButton(onClick = { onDeleteCollection(col.id) }, modifier = Modifier.size(32.dp)) {
-                                Icon(
-                                    KotobyIcons.Delete,
-                                    contentDescription = stringResource(R.string.lib_delete_collection),
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
+                            Text(
+                                text = col.name,
+                                style = if (checked) MaterialTheme.typography.titleSmallEmphasized else MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.lib_save)) }
-        },
-    )
+
+            Button(
+                onClick = onDismiss,
+                shapes = ButtonDefaults.shapes(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.lib_done),
+                    style = MaterialTheme.typography.labelLargeEmphasized,
+                )
+            }
+        }
+    }
 }

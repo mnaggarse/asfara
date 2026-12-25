@@ -65,4 +65,8 @@
     <string name="lib_search_results_count">النتائج (%1$d)</string>
     <string name="lib_search_all_books">كل الكتب (%1$d)</string>
     <string name="lib_back">رجوع</string>
+    <string name="lib_done">تم</string>
+    <string name="lib_all_books">كل الكتب</string>
+    <string name="lib_collection_book_count">%1$d كتاب</string>
+    <string name="lib_collections_count">%1$d مجموعة</string>
 </resources>

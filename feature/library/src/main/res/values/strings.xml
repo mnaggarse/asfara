@@ -65,4 +65,8 @@
     <string name="lib_search_results_count">Results (%1$d)</string>
     <string name="lib_search_all_books">All books (%1$d)</string>
     <string name="lib_back">Back</string>
+    <string name="lib_done">Done</string>
+    <string name="lib_all_books">All books</string>
+    <string name="lib_collection_book_count">%1$d book(s)</string>
+    <string name="lib_collections_count">%1$d collection(s)</string>
 </resources>
