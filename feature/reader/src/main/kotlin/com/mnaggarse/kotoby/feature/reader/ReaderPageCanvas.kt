@@ -63,10 +63,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mnaggarse.kotoby.core.model.AnnotTool
 import com.mnaggarse.kotoby.core.model.AnnotationType
+import com.mnaggarse.kotoby.core.model.DetectedWordBox
 import com.mnaggarse.kotoby.core.model.NormalizedPoint
 import com.mnaggarse.kotoby.core.model.NormalizedRect
 import com.mnaggarse.kotoby.core.model.PageDimensions
 import com.mnaggarse.kotoby.core.model.PdfAnnotation
+import com.mnaggarse.kotoby.core.model.ReadingDirection
 import com.mnaggarse.kotoby.core.model.TextAlignment
 import com.mnaggarse.kotoby.core.model.TextHitbox
 import com.mnaggarse.kotoby.core.model.ToolStyle
@@ -94,6 +96,7 @@ data class PendingTextSelection(
     val endIndex: Int = -1,
     val startHandle: NormalizedPoint? = null,
     val endHandle: NormalizedPoint? = null,
+    val isVisualOnly: Boolean = false,
 )
 
 data class ViewportZoomState(
@@ -155,7 +158,9 @@ fun ReaderPageView(
     viewportZoomProvider: () -> ViewportZoomState = { ViewportZoomState() },
     viewportCoordsProvider: () -> LayoutCoordinates? = { null },
     onPageRevisionRendered: (Int, Int) -> Unit,
+    readingDirection: ReadingDirection = ReadingDirection.RTL,
     loadHitboxes: suspend (Int) -> List<TextHitbox>,
+    loadVisualBoxes: suspend (Int) -> List<DetectedWordBox> = { emptyList() },
     onToggleBars: () -> Unit,
     onSelectAnnotation: (PdfAnnotation?) -> Unit,
     onStartDraggingAnnot: (Int) -> Unit,
@@ -237,6 +242,8 @@ fun ReaderPageView(
     val latestOnDismissSelection by rememberUpdatedState(onDismissSelection)
     val latestActiveTextSelection by rememberUpdatedState(activeTextSelection)
     val latestActiveTool by rememberUpdatedState(activeTool)
+    val latestReadingDirection by rememberUpdatedState(readingDirection)
+    val latestLoadVisualBoxes by rememberUpdatedState(loadVisualBoxes)
     val latestTwoFingerPaging by rememberUpdatedState(isTwoFingerPaging)
     val latestOnCommitInk by rememberUpdatedState(onCommitInk)
     val latestOnCommitShape by rememberUpdatedState(onCommitShape)
@@ -489,7 +496,14 @@ fun ReaderPageView(
                     val startAnchorPx = anchorPx(if (draggingStart) sh else eh)
                     val grabOffsetY = down.position.y - (startAnchorPx.y - lineHalfLiftPx)
                     var cachedBoxes: List<TextHitbox> = emptyList()
-                    val loadJob = scope.launch { cachedBoxes = loadHitboxes(pageIndex) }
+                    val isRtlBook = latestReadingDirection == ReadingDirection.RTL
+                    val loadJob = scope.launch {
+                        cachedBoxes = if (sel.isVisualOnly) {
+                            visualBoxesToHitboxes(latestLoadVisualBoxes(pageIndex), isRtlBook)
+                        } else {
+                            loadHitboxes(pageIndex)
+                        }
+                    }
                     val fixedIdx = if (draggingStart) sel.endIndex else sel.startIndex
 
                     try {
@@ -504,7 +518,13 @@ fun ReaderPageView(
                                 val ny = (cNow.top + ((change.position.y - grabOffsetY) / size.height) * cNow.height).coerceIn(0f, 1f)
                                 val movedIdx = findNearestHitboxIndex(cachedBoxes, NormalizedPoint(nx, ny))
                                 if (movedIdx >= 0) {
-                                    val updated = buildPendingSelection(pageIndex, cachedBoxes, min(fixedIdx, movedIdx)..max(fixedIdx, movedIdx))
+                                    val updated = buildPendingSelection(
+                                        pageIndex = pageIndex,
+                                        boxes = cachedBoxes,
+                                        rawRange = min(fixedIdx, movedIdx)..max(fixedIdx, movedIdx),
+                                        isVisualOnly = sel.isVisualOnly,
+                                        isRtlBook = isRtlBook,
+                                    )
                                     if (updated != null) latestOnTextSelected(updated)
                                 }
                             }
@@ -855,6 +875,8 @@ fun ReaderPageView(
                             var startIdx = -1
                             var currentRange: IntRange? = null
                             var cachedBoxes: List<TextHitbox> = emptyList()
+                            var cachedVisualOnly = false
+                            var cachedRtlBook = false
                             var loadJob: kotlinx.coroutines.Job? = null
                             var isSelecting = false
 
@@ -867,19 +889,35 @@ fun ReaderPageView(
                                     isSelecting = true
                                     currentRange = null
                                     startIdx = -1
+                                    cachedVisualOnly = false
+                                    cachedRtlBook = latestReadingDirection == ReadingDirection.RTL
                                     dragPreviewRects = emptyList()
                                     loadJob?.cancel()
                                     loadJob = scope.launch {
-                                        cachedBoxes = loadHitboxes(pageIndex)
+                                        val nativeBoxes = loadHitboxes(pageIndex)
+                                        val hasExtractable = nativeBoxes.any { b -> b.text.any { ch -> !ch.isWhitespace() } }
+                                        if (hasExtractable) {
+                                            cachedBoxes = nativeBoxes
+                                            cachedVisualOnly = false
+                                        } else {
+                                            val visualBoxes = latestLoadVisualBoxes(pageIndex)
+                                            cachedVisualOnly = visualBoxes.isNotEmpty()
+                                            cachedBoxes = if (cachedVisualOnly) {
+                                                visualBoxesToHitboxes(visualBoxes, cachedRtlBook)
+                                            } else {
+                                                emptyList()
+                                            }
+                                        }
                                         if (cachedBoxes.isEmpty() || !isSelecting) return@launch
                                         val hitIdx = findNearestHitboxIndex(cachedBoxes, startPt)
                                         if (hitIdx >= 0) {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             startIdx = hitIdx
-                                            val wordRange = expandToWord(cachedBoxes, hitIdx)
+                                            val wordRange = expandToWord(cachedBoxes, hitIdx, cachedVisualOnly)
                                             currentRange = wordRange
                                             dragPreviewRects = mergeHitboxesToLines(
                                                 cachedBoxes.slice(wordRange),
+                                                isVisualOnly = cachedVisualOnly,
                                             ).first
                                         }
                                     }
@@ -896,7 +934,10 @@ fun ReaderPageView(
                                     if (endIdx >= 0) {
                                         val range = min(startIdx, endIdx)..max(startIdx, endIdx)
                                         currentRange = range
-                                        dragPreviewRects = mergeHitboxesToLines(cachedBoxes.slice(range)).first
+                                        dragPreviewRects = mergeHitboxesToLines(
+                                            cachedBoxes.slice(range),
+                                            isVisualOnly = cachedVisualOnly,
+                                        ).first
                                     }
                                 },
                                 onDragEnd = {
@@ -907,10 +948,18 @@ fun ReaderPageView(
                                         pendingLoad?.join()
                                         val range = currentRange
                                         val boxes = cachedBoxes
+                                        val isVisual = cachedVisualOnly
+                                        val isRtl = cachedRtlBook
                                         currentRange = null
                                         startIdx = -1
                                         if (range != null && boxes.isNotEmpty()) {
-                                            buildPendingSelection(pageIndex, boxes, range)?.let { sel ->
+                                            buildPendingSelection(
+                                                pageIndex = pageIndex,
+                                                boxes = boxes,
+                                                rawRange = range,
+                                                isVisualOnly = isVisual,
+                                                isRtlBook = isRtl,
+                                            )?.let { sel ->
                                                 latestOnTextSelected(sel)
                                             }
                                         }
@@ -923,6 +972,7 @@ fun ReaderPageView(
                                     loadJob = null
                                     currentRange = null
                                     startIdx = -1
+                                    cachedVisualOnly = false
                                     dragPreviewRects = emptyList()
                                 },
                             )
@@ -1133,6 +1183,7 @@ fun ReaderPageView(
                     onCopy = { onCopySelection(sel.text) },
                     onShare = { onShareSelection(sel.text) },
                     onDismiss = onDismissSelection,
+                    showTextActions = !sel.isVisualOnly,
                 )
             }
         }
@@ -1391,6 +1442,26 @@ private fun DrawScope.drawSquigglyWave(
     )
 }
 
+private fun visualBoxesToHitboxes(
+    boxes: List<DetectedWordBox>,
+    isRtl: Boolean,
+): List<TextHitbox> {
+    if (boxes.isEmpty()) return emptyList()
+    val sorted = boxes.sortedWith(
+        compareBy<DetectedWordBox> { it.bandIndex }
+            .thenBy { if (isRtl) -it.columnLeft else it.columnLeft }
+            .thenBy { it.lineIndex }
+            .thenBy { if (isRtl) -it.rect.right else it.rect.left },
+    )
+    return sorted.map { box ->
+        val colBucket = (box.columnLeft * 1000f).roundToInt().toLong() and 0xFFFFL
+        val lineKey = ((box.bandIndex.toLong() and 0xFFFFL) shl 32) or
+            (colBucket shl 16) or
+            (box.lineIndex.toLong() and 0xFFFFL)
+        TextHitbox(rect = box.rect, text = "", lineKey = lineKey)
+    }
+}
+
 private fun findNearestHitboxIndex(boxes: List<TextHitbox>, pt: NormalizedPoint): Int {
     if (boxes.isEmpty()) return -1
     val exact = boxes.indexOfFirst { it.text != "\n" && it.rect.contains(pt.x, pt.y, slop = 0.008f) }
@@ -1399,9 +1470,17 @@ private fun findNearestHitboxIndex(boxes: List<TextHitbox>, pt: NormalizedPoint)
     var bestDist = Float.MAX_VALUE
     boxes.forEachIndexed { idx, box ->
         if (box.text == "\n") return@forEachIndexed
-        val cx = (box.rect.left + box.rect.right) * 0.5f
-        val cy = (box.rect.top + box.rect.bottom) * 0.5f
-        val score = abs(pt.y - cy) * 4f + abs(pt.x - cx)
+        val dx = when {
+            pt.x < box.rect.left -> box.rect.left - pt.x
+            pt.x > box.rect.right -> pt.x - box.rect.right
+            else -> 0f
+        }
+        val dy = when {
+            pt.y < box.rect.top -> box.rect.top - pt.y
+            pt.y > box.rect.bottom -> pt.y - box.rect.bottom
+            else -> 0f
+        }
+        val score = dy * 4f + dx
         if (score < bestDist) {
             bestDist = score
             bestIdx = idx
@@ -1410,8 +1489,9 @@ private fun findNearestHitboxIndex(boxes: List<TextHitbox>, pt: NormalizedPoint)
     return bestIdx
 }
 
-private fun expandToWord(boxes: List<TextHitbox>, index: Int): IntRange {
+private fun expandToWord(boxes: List<TextHitbox>, index: Int, isVisualOnly: Boolean = false): IntRange {
     if (index !in boxes.indices) return 0..0
+    if (isVisualOnly) return index..index
     var s = index
     var e = index
     while (s > 0 && boxes[s - 1].text != "\n" && boxes[s - 1].text.any { !it.isWhitespace() }) s--
@@ -1442,22 +1522,28 @@ private fun buildPendingSelection(
     pageIndex: Int,
     boxes: List<TextHitbox>,
     rawRange: IntRange,
+    isVisualOnly: Boolean = false,
+    isRtlBook: Boolean = false,
 ): PendingTextSelection? {
     val start = rawRange.first.coerceIn(0, boxes.lastIndex)
     val end = rawRange.last.coerceIn(0, boxes.lastIndex)
     val range = min(start, end)..max(start, end)
-    val slice = boxes.slice(range).filter { it.text != "\n" }
+    val slice = if (isVisualOnly) boxes.slice(range) else boxes.slice(range).filter { it.text != "\n" }
     if (slice.isEmpty()) return null
-    val (rects, text) = mergeHitboxesToLines(slice)
+    val (rects, text) = mergeHitboxesToLines(slice, isVisualOnly = isVisualOnly)
     if (rects.isEmpty()) return null
     val bounds = AnnotationGeometry.unionRect(rects)
 
-    val firstNonNl = (range.first..range.last).firstOrNull { boxes[it].text != "\n" } ?: range.first
-    val lastNonNl = (range.last downTo range.first).firstOrNull { boxes[it].text != "\n" } ?: range.last
+    val firstNonNl = if (isVisualOnly) range.first else {
+        (range.first..range.last).firstOrNull { boxes[it].text != "\n" } ?: range.first
+    }
+    val lastNonNl = if (isVisualOnly) range.last else {
+        (range.last downTo range.first).firstOrNull { boxes[it].text != "\n" } ?: range.last
+    }
     val firstBox = boxes[firstNonNl]
     val lastBox = boxes[lastNonNl]
-    val firstRtl = isLineRtl(boxes, firstNonNl)
-    val lastRtl = isLineRtl(boxes, lastNonNl)
+    val firstRtl = if (isVisualOnly) isRtlBook else isLineRtl(boxes, firstNonNl)
+    val lastRtl = if (isVisualOnly) isRtlBook else isLineRtl(boxes, lastNonNl)
 
     val startHandle = NormalizedPoint(
         x = if (firstRtl) firstBox.rect.right else firstBox.rect.left,
@@ -1476,11 +1562,30 @@ private fun buildPendingSelection(
         endIndex = lastNonNl,
         startHandle = startHandle,
         endHandle = endHandle,
+        isVisualOnly = isVisualOnly,
     )
 }
 
-private fun mergeHitboxesToLines(boxes: List<TextHitbox>): Pair<List<NormalizedRect>, String> {
+private fun mergeHitboxesToLines(
+    boxes: List<TextHitbox>,
+    isVisualOnly: Boolean = false,
+): Pair<List<NormalizedRect>, String> {
     if (boxes.isEmpty()) return emptyList<NormalizedRect>() to ""
+    if (isVisualOnly) {
+        val grouped = LinkedHashMap<Long, MutableList<TextHitbox>>()
+        for (box in boxes) {
+            grouped.getOrPut(box.lineKey) { mutableListOf() }.add(box)
+        }
+        val rects = grouped.values.map { line ->
+            NormalizedRect(
+                left = line.minOf { it.rect.left },
+                top = line.minOf { it.rect.top },
+                right = line.maxOf { it.rect.right },
+                bottom = line.maxOf { it.rect.bottom },
+            )
+        }
+        return rects to ""
+    }
     val filtered = boxes.filter { it.text != "\n" }
     if (filtered.isEmpty()) return emptyList<NormalizedRect>() to ""
 

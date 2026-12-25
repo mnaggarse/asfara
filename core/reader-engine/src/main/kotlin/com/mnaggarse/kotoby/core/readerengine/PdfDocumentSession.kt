@@ -9,6 +9,7 @@ import android.util.LruCache
 import com.mnaggarse.kotoby.core.model.AnnotCreateRequest
 import com.mnaggarse.kotoby.core.model.AnnotUpdateRequest
 import com.mnaggarse.kotoby.core.model.AnnotationType
+import com.mnaggarse.kotoby.core.model.DetectedWordBox
 import com.mnaggarse.kotoby.core.model.EraseMaskStroke
 import com.mnaggarse.kotoby.core.model.NormalizedPoint
 import com.mnaggarse.kotoby.core.model.NormalizedRect
@@ -55,6 +56,8 @@ class PdfDocumentSession internal constructor(
     private val dimsCache = HashMap<Int, PageDimensions>()
     private val smartCropCache = HashMap<Int, NormalizedRect>()
     private val textCache = LruCache<Int, List<TextHitbox>>(32)
+    private val visualTextCache = LruCache<Int, List<DetectedWordBox>>(32)
+    private val textBoxDetector: TextBoxDetector = ScannedTextBoxDetector()
     private var activeTheme: ReaderThemeConfig = ReaderThemeConfig()
     private var loadedPages = HashSet<Int>()
 
@@ -575,6 +578,97 @@ class PdfDocumentSession internal constructor(
             val list = fetchTextHitboxesLocked(ensureProcess(), pageIndex)
             textCache.put(pageIndex, list)
             list
+        }
+    }
+
+    /**
+     * Detects visual word bounding boxes on a scanned/image-only page using standard Day colors
+     * (independent of twilight/night/invert display modes) and caches normalized [0..1] full-page boxes.
+     * Pixel analysis runs outside [mutex] so scrolling and rendering stay responsive.
+     */
+    suspend fun getScannedTextBoxes(pageIndex: Int): List<DetectedWordBox> {
+        if (pageIndex !in 0 until pageCountInternal) return emptyList()
+        visualTextCache.get(pageIndex)?.let { return it }
+
+        val bitmap = mutex.withLock {
+            visualTextCache.get(pageIndex)?.let { return it }
+            withContext(Dispatchers.IO) {
+                renderDayPageForDetectionLocked(ensureProcess(), pageIndex, targetWidthPx = 1024)
+            }
+        } ?: return emptyList()
+
+        val detected = try {
+            withContext(Dispatchers.Default) {
+                textBoxDetector.detect(bitmap)
+            }
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
+        visualTextCache.put(pageIndex, detected)
+        return detected
+    }
+
+    private fun renderDayPageForDetectionLocked(
+        p: EraPdfProcess,
+        pageIndex: Int,
+        targetWidthPx: Int,
+    ): Bitmap? {
+        val needsThemeSwap = activeTheme.colorMode.twilightEnabled || activeTheme.invertImages
+        if (needsThemeSwap) {
+            sendThemeConfigLocked(p, ReaderThemeConfig())
+            if (loadedPages.remove(pageIndex)) {
+                runCatching { p.sendCommand(StProtocol.CMD_REQ_PAGE_FREE, listOf(StProtocol.DataItem.IntItem(pageIndex))) }
+            }
+        }
+        return try {
+            val dims = dimsCache[pageIndex] ?: run {
+                val info = p.sendCommand(
+                    StProtocol.CMD_REQ_PAGE_INFO,
+                    listOf(StProtocol.DataItem.IntItem(pageIndex)),
+                )
+                val arr = info.items.firstOrNull()?.asFloatArray()
+                val d = if (arr != null && arr.size >= 2 && arr[0] > 0f && arr[1] > 0f) {
+                    PageDimensions(arr[0], arr[1])
+                } else {
+                    PageDimensions(595f, 842f)
+                }
+                dimsCache[pageIndex] = d
+                d
+            }
+            if (pageIndex !in loadedPages) {
+                val loadRes = p.sendCommand(
+                    StProtocol.CMD_REQ_PAGE,
+                    listOf(StProtocol.DataItem.IntItem(pageIndex), StProtocol.DataItem.IntItem(0)),
+                )
+                if (loadRes.result != StProtocol.RES_OK) return null
+                loadedPages.add(pageIndex)
+                if (!needsThemeSwap) evictDistantPagesLocked(p, pageIndex)
+            }
+            val (w, h) = computePageBitmapSize(targetWidthPx, dims.heightPt / dims.widthPt)
+            val matrix = floatArrayOf(w / dims.widthPt, 0f, 0f, h / dims.heightPt, 0f, 0f)
+            val res = p.sendCommand(
+                StProtocol.CMD_REQ_PAGE_RENDER,
+                listOf(
+                    StProtocol.DataItem.IntItem(pageIndex),
+                    StProtocol.DataItem.IntItem(w),
+                    StProtocol.DataItem.IntItem(h),
+                    StProtocol.DataItem.floatArray(matrix),
+                    StProtocol.DataItem.IntItem(0),
+                ),
+            )
+            if (res.result != StProtocol.RES_OK) return null
+            val bytes = (res.items.firstOrNull() as? StProtocol.DataItem.BytesItem)?.bytes ?: return null
+            if (bytes.size != w * h * 4) return null
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                copyPixelsFromBuffer(ByteBuffer.wrap(bytes))
+            }
+        } finally {
+            if (needsThemeSwap) {
+                if (loadedPages.remove(pageIndex)) {
+                    runCatching { p.sendCommand(StProtocol.CMD_REQ_PAGE_FREE, listOf(StProtocol.DataItem.IntItem(pageIndex))) }
+                }
+                sendThemeConfigLocked(p, activeTheme)
+            }
         }
     }
 
@@ -1150,6 +1244,7 @@ class PdfDocumentSession internal constructor(
         dimsCache.clear()
         smartCropCache.clear()
         textCache.evictAll()
+        visualTextCache.evictAll()
         loadedPages.clear()
         runCatching { workingFile.delete() }
     }

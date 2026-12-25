@@ -337,6 +337,7 @@ fun TextSelectionActionPopup(
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onDismiss: () -> Unit,
+    showTextActions: Boolean = true,
 ) {
     val density = LocalDensity.current
     val gapPx = with(density) { 10.dp.roundToPx() }
@@ -394,12 +395,14 @@ fun TextSelectionActionPopup(
                 IconButton(onClick = { onApplyMarkup(AnnotationType.SQUIGGLY) }, modifier = Modifier.size(44.dp)) {
                     Icon(KotobyIcons.Squiggly, contentDescription = stringResource(R.string.rdr_tool_squiggly), modifier = Modifier.size(19.dp))
                 }
-                VerticalDivider(modifier = Modifier.height(22.dp).padding(horizontal = 2.dp))
-                IconButton(onClick = onCopy, modifier = Modifier.size(44.dp)) {
-                    Icon(KotobyIcons.Copy, contentDescription = stringResource(R.string.rdr_copy), modifier = Modifier.size(19.dp))
-                }
-                IconButton(onClick = onShare, modifier = Modifier.size(44.dp)) {
-                    Icon(KotobyIcons.Share, contentDescription = stringResource(R.string.rdr_share), modifier = Modifier.size(19.dp))
+                if (showTextActions) {
+                    VerticalDivider(modifier = Modifier.height(22.dp).padding(horizontal = 2.dp))
+                    IconButton(onClick = onCopy, modifier = Modifier.size(44.dp)) {
+                        Icon(KotobyIcons.Copy, contentDescription = stringResource(R.string.rdr_copy), modifier = Modifier.size(19.dp))
+                    }
+                    IconButton(onClick = onShare, modifier = Modifier.size(44.dp)) {
+                        Icon(KotobyIcons.Share, contentDescription = stringResource(R.string.rdr_share), modifier = Modifier.size(19.dp))
+                    }
                 }
                 IconButton(onClick = onDismiss, modifier = Modifier.size(44.dp)) {
                     Icon(KotobyIcons.Close, contentDescription = stringResource(R.string.rdr_cancel), modifier = Modifier.size(19.dp))

@@ -16,6 +16,7 @@ import com.mnaggarse.kotoby.core.model.AnnotationType
 import com.mnaggarse.kotoby.core.model.Book
 import com.mnaggarse.kotoby.core.model.Bookmark
 import com.mnaggarse.kotoby.core.model.CropSettings
+import com.mnaggarse.kotoby.core.model.DetectedWordBox
 import com.mnaggarse.kotoby.core.model.EraseMaskStroke
 import com.mnaggarse.kotoby.core.model.EraserMode
 import com.mnaggarse.kotoby.core.model.NormalizedPoint
@@ -508,6 +509,12 @@ class ReaderViewModel @Inject constructor(
             _uiState.update { it.copy(supportsTextExtraction = true) }
         }
         return boxes
+    }
+
+    suspend fun getScannedTextBoxes(pageIndex: Int): List<DetectedWordBox> {
+        activeThemeJob?.join()
+        val s = session ?: return emptyList()
+        return runSafelyOrNull { s.getScannedTextBoxes(pageIndex) }.orEmpty()
     }
 
     fun onPageChanged(pageIndex: Int) {

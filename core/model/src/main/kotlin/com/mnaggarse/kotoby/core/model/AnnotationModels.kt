@@ -270,6 +270,14 @@ data class PdfOutlineItem(
 data class TextHitbox(
     val rect: NormalizedRect,
     val text: String,
+    val lineKey: Long = -1L,
+)
+
+data class DetectedWordBox(
+    val rect: NormalizedRect,
+    val bandIndex: Int,
+    val columnLeft: Float,
+    val lineIndex: Int,
 )
 
 data class SearchHit(
