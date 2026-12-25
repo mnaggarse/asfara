@@ -55,7 +55,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mnaggarse.kotoby.core.designsystem.icons.KotobyIcons
-import com.mnaggarse.kotoby.core.designsystem.theme.AnnotationColorSwatches
 import com.mnaggarse.kotoby.core.model.Bookmark
 import com.mnaggarse.kotoby.core.model.CropSettings
 import com.mnaggarse.kotoby.core.model.PageColorMode
@@ -406,31 +405,23 @@ fun AnnotationEditorDialog(
     onDismiss: () -> Unit,
 ) {
     var text by remember { mutableStateOf(initialText) }
-    var colorRgb by remember { mutableIntStateOf(initialColorRgb) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    placeholder = { Text(stringResource(R.string.rdr_note_hint)) },
-                    minLines = 3,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                ColorSwatchRow(
-                    colorsRgb = AnnotationColorSwatches.map { (it and 0xFFFFFFL).toInt() },
-                    selectedRgb = colorRgb,
-                    onSelect = { colorRgb = it },
-                )
-            }
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                placeholder = { Text(stringResource(R.string.rdr_note_hint)) },
+                minLines = 3,
+                maxLines = 6,
+                modifier = Modifier.fillMaxWidth(),
+            )
         },
         confirmButton = {
             Button(
-                onClick = { onSave(text, colorRgb) },
+                onClick = { onSave(text, initialColorRgb) },
                 shapes = ButtonDefaults.shapes(),
             ) {
                 Text(stringResource(R.string.rdr_save))

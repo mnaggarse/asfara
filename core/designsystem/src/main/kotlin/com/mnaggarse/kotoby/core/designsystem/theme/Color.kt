@@ -314,12 +314,10 @@ fun ColorScheme.asOled(): ColorScheme = copy(
 )
 
 val AnnotationColorSwatches = listOf(
-    0xFFFEF08A, // Soft Light Yellow
-    0xFF86EFAC, // Mint Green
-    0xFF93C5FD, // Sky Blue
-    0xFFF9A8D4, // Rose Pink
-    0xFFFDBA74, // Warm Orange
-    0xFFC4B5FD, // Soft Lavender
-    0xFFEF4444, // Ink Red
-    0xFF1E293B, // Ink Charcoal
+    0xFFFF0000, // Red
+    0xFFFF7F00, // Orange
+    0xFFFFFF00, // Yellow
+    0xFF00FF00, // Green
+    0xFF0000FF, // Blue
+    0xFF9400D3, // Violet
 )

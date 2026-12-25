@@ -112,7 +112,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextAlign
@@ -266,31 +265,15 @@ fun LibraryScreen(
                             )
                         }
                         Spacer(Modifier.width(4.dp))
-                        val favoritesActive = state.activeFilter == BookFilter.FAVORITES
                         val isGrid = state.viewMode == ViewMode.GRID
                         Box {
                             FilledTonalIconButton(
                                 onClick = { optionsMenuExpanded = true },
                                 shapes = IconButtonDefaults.shapes(),
                                 colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = if (favoritesActive) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainer
-                                    },
-                                    contentColor = if (favoritesActive) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
                                 ),
-                                modifier = Modifier.semantics {
-                                    stateDescription = if (favoritesActive) {
-                                        context.getString(R.string.lib_filter_favorites)
-                                    } else {
-                                        context.getString(R.string.lib_view_and_filter)
-                                    }
-                                },
                             ) {
                                 Icon(
                                     imageVector = KotobyIcons.Tune,
@@ -321,25 +304,6 @@ fun LibraryScreen(
                                     } else null,
                                     onClick = {
                                         viewModel.setViewMode(ViewMode.LIST)
-                                        optionsMenuExpanded = false
-                                    },
-                                )
-                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                                MenuSectionLabel(stringResource(R.string.lib_menu_filter))
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.lib_filter_favorites)) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = if (favoritesActive) KotobyIcons.HeartFilled else KotobyIcons.Heart,
-                                            contentDescription = null,
-                                            tint = if (favoritesActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    },
-                                    trailingIcon = if (favoritesActive) {
-                                        { Icon(KotobyIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
-                                    } else null,
-                                    onClick = {
-                                        viewModel.setFilter(if (favoritesActive) BookFilter.ALL else BookFilter.FAVORITES)
                                         optionsMenuExpanded = false
                                     },
                                 )
@@ -471,7 +435,6 @@ fun LibraryScreen(
                                         BookGridCard(
                                             book = book,
                                             onClick = { onOpenBook(book.id) },
-                                            onFavoriteClick = { viewModel.toggleFavorite(book) },
                                             onRename = { renameTarget = book },
                                             onManageCollections = { collectionTargetId = book.id },
                                             onRemove = { removeTarget = book },
@@ -509,7 +472,6 @@ fun LibraryScreen(
                                         BookListCard(
                                             book = book,
                                             onClick = { onOpenBook(book.id) },
-                                            onFavoriteClick = { viewModel.toggleFavorite(book) },
                                             onRename = { renameTarget = book },
                                             onManageCollections = { collectionTargetId = book.id },
                                             onRemove = { removeTarget = book },
@@ -733,7 +695,6 @@ private fun LibraryHeaderSection(
     val activeBannerLabel = when {
         state.searchQuery.isNotBlank() -> state.searchQuery
         activeCollectionName != null -> activeCollectionName
-        state.activeFilter == BookFilter.FAVORITES -> stringResource(R.string.lib_filter_favorites)
         else -> null
     }
 
@@ -779,7 +740,7 @@ private fun LibraryHeaderSection(
             }
         }
 
-        // Categories header + connected expressive ButtonGroup (without Favorites)
+        // Categories header + connected expressive ButtonGroup
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
                 text = stringResource(R.string.lib_categories_header),
@@ -800,7 +761,6 @@ private fun LibraryHeaderSection(
                         BookFilter.READING -> R.string.lib_filter_reading
                         BookFilter.FINISHED -> R.string.lib_filter_finished
                         BookFilter.UNREAD -> R.string.lib_filter_unread
-                        BookFilter.FAVORITES -> R.string.lib_filter_favorites
                     }
                     ToggleButton(
                         checked = state.activeCollectionId == null && state.activeFilter == filter,
@@ -842,11 +802,7 @@ private fun LibraryHeaderSection(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Icon(
-                            imageVector = when {
-                                state.searchQuery.isNotBlank() -> KotobyIcons.Search
-                                activeCollectionName != null -> KotobyIcons.Folder
-                                else -> KotobyIcons.HeartFilled
-                            },
+                            imageVector = if (state.searchQuery.isNotBlank()) KotobyIcons.Search else KotobyIcons.Folder,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
@@ -1123,7 +1079,6 @@ private fun ContinueReadingHeroCard(
 internal fun BookGridCard(
     book: Book,
     onClick: () -> Unit,
-    onFavoriteClick: () -> Unit,
     onRename: () -> Unit,
     onManageCollections: () -> Unit,
     onRemove: () -> Unit,
@@ -1157,36 +1112,15 @@ internal fun BookGridCard(
                     bottom = 14.dp,
                 ),
             ) {
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    BookCoverThumbnail(
-                        coverPath = book.coverPath,
-                        title = book.title,
-                        placeholderLabel = book.title,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(0.74f)
-                            .clip(RoundedCornerShape(10.dp)),
-                    )
-                    if (book.isFavorite) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(5.dp)
-                                .size(22.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = KotobyIcons.HeartFilled,
-                                    contentDescription = stringResource(R.string.lib_favorite),
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                            }
-                        }
-                    }
-                }
+                BookCoverThumbnail(
+                    coverPath = book.coverPath,
+                    title = book.title,
+                    placeholderLabel = book.title,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(0.74f)
+                        .clip(RoundedCornerShape(10.dp)),
+                )
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = book.title,
@@ -1238,9 +1172,7 @@ internal fun BookGridCard(
         }
         BookOverflowMenu(
             expanded = menuOpen,
-            isFavorite = book.isFavorite,
             onDismiss = { menuOpen = false },
-            onToggleFavorite = { menuOpen = false; onFavoriteClick() },
             onRename = { menuOpen = false; onRename() },
             onManageCollections = { menuOpen = false; onManageCollections() },
             onRemove = { menuOpen = false; onRemove() },
@@ -1252,7 +1184,6 @@ internal fun BookGridCard(
 internal fun BookListCard(
     book: Book,
     onClick: () -> Unit,
-    onFavoriteClick: () -> Unit,
     onRename: () -> Unit,
     onManageCollections: () -> Unit,
     onRemove: () -> Unit,
@@ -1301,29 +1232,13 @@ internal fun BookListCard(
                         .fillMaxHeight(),
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(
+                    Text(
+                        text = book.title,
+                        style = MaterialTheme.typography.titleMediumEmphasized,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        Text(
-                            text = book.title,
-                            style = MaterialTheme.typography.titleMediumEmphasized,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (book.isFavorite) {
-                            Icon(
-                                imageVector = KotobyIcons.HeartFilled,
-                                contentDescription = stringResource(R.string.lib_favorite),
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier
-                                    .padding(top = 2.dp)
-                                    .size(18.dp),
-                            )
-                        }
-                    }
+                    )
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1369,9 +1284,7 @@ internal fun BookListCard(
         }
         BookOverflowMenu(
             expanded = menuOpen,
-            isFavorite = book.isFavorite,
             onDismiss = { menuOpen = false },
-            onToggleFavorite = { menuOpen = false; onFavoriteClick() },
             onRename = { menuOpen = false; onRename() },
             onManageCollections = { menuOpen = false; onManageCollections() },
             onRemove = { menuOpen = false; onRemove() },
@@ -1473,31 +1386,12 @@ private fun MenuSectionLabel(title: String) {
 @Composable
 private fun BookOverflowMenu(
     expanded: Boolean,
-    isFavorite: Boolean,
     onDismiss: () -> Unit,
-    onToggleFavorite: () -> Unit,
     onRename: () -> Unit,
     onManageCollections: () -> Unit,
     onRemove: () -> Unit,
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        DropdownMenuItem(
-            text = {
-                Text(
-                    stringResource(
-                        if (isFavorite) R.string.lib_remove_from_favorites else R.string.lib_add_to_favorites,
-                    ),
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = if (isFavorite) KotobyIcons.HeartFilled else KotobyIcons.Heart,
-                    contentDescription = null,
-                    tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-            onClick = onToggleFavorite,
-        )
         DropdownMenuItem(
             text = { Text(stringResource(R.string.lib_manage_collections)) },
             leadingIcon = { Icon(KotobyIcons.Folder, contentDescription = null) },

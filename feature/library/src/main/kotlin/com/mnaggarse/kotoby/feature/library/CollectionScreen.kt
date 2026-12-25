@@ -119,10 +119,6 @@ class CollectionViewModel @Inject constructor(
         viewModelScope.launch { settingsRepository.setViewMode(mode) }
     }
 
-    fun toggleFavorite(book: Book) {
-        viewModelScope.launch { libraryRepository.toggleFavorite(book.id, !book.isFavorite) }
-    }
-
     fun renameBook(bookId: Long, newTitle: String) {
         viewModelScope.launch { libraryRepository.renameBook(bookId, newTitle) }
     }
@@ -260,7 +256,6 @@ fun CollectionScreen(
                         BookGridCard(
                             book = book,
                             onClick = { onOpenBook(book.id) },
-                            onFavoriteClick = { viewModel.toggleFavorite(book) },
                             onRename = { renameTarget = book },
                             onManageCollections = { collectionTargetId = book.id },
                             onRemove = { removeTarget = book },
@@ -280,7 +275,6 @@ fun CollectionScreen(
                         BookListCard(
                             book = book,
                             onClick = { onOpenBook(book.id) },
-                            onFavoriteClick = { viewModel.toggleFavorite(book) },
                             onRename = { renameTarget = book },
                             onManageCollections = { collectionTargetId = book.id },
                             onRemove = { removeTarget = book },

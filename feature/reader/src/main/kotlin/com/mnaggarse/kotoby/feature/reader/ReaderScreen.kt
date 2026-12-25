@@ -159,6 +159,7 @@ fun ReaderScreen(
     val viewportZoomProvider = remember { { ViewportZoomState(zoomScale, panOffsetX, panOffsetY) } }
     val viewportCoordsProvider = remember { { viewportCoordsRef[0] } }
     var topBarHeightPx by remember { mutableIntStateOf(0) }
+    var pageCounterHeightPx by remember { mutableIntStateOf(0) }
     var bottomBarHeightPx by remember { mutableIntStateOf(0) }
     var isHandleDragging by remember { mutableStateOf(false) }
     var isTwoFingerPaging by remember { mutableStateOf(false) }
@@ -802,9 +803,54 @@ fun ReaderScreen(
             }
         }
 
-        // Left-edge vertical page scrubber handle (hidden while annotating to avoid accidental drags)
+        // Floating page counter pill pinned to the physical top-left corner (hides with the reader UI)
+        val pageCounterVisible = (topBarVisible || isHandleDragging) && state.pageCount > 0 &&
+            !state.isLoading && !state.needsPassword && state.error == ReaderError.None
+        val counterTopPadding = if (topBarVisible) effectiveTopBarDp + 10.dp else statusBarInsetTop + 10.dp
+        val effectivePageCounterDp = if (pageCounterHeightPx > 0) {
+            with(density) { pageCounterHeightPx.toDp() }
+        } else {
+            28.dp
+        }
+        val displayedPage = if (isHandleDragging) handlePreviewPage else state.currentPage
+        AnimatedVisibility(
+            visible = pageCounterVisible,
+            enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()),
+            exit = fadeOut(MaterialTheme.motionScheme.defaultEffectsSpec()),
+            modifier = Modifier
+                .align(AbsoluteAlignment.TopLeft)
+                .padding(horizontal = 12.dp)
+                .padding(top = counterTopPadding),
+        ) {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    shadowElevation = 2.dp,
+                    border = androidx.compose.foundation.BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                    modifier = Modifier.onSizeChanged { size ->
+                        if (size.height > 0) pageCounterHeightPx = size.height
+                    },
+                ) {
+                    Text(
+                        text = stringResource(R.string.rdr_page_indicator, displayedPage + 1, state.pageCount),
+                        style = MaterialTheme.typography.labelMediumEmphasized,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+
+        // Left-edge vertical page scrubber handle (hidden while annotating; starts cleanly below the page counter pill)
         val scrubberVisible = (state.barsVisible || isHandleDragging) && !state.annotateMode &&
             state.pageCount > 1 && !state.isLoading && !state.needsPassword && state.error == ReaderError.None
+        val scrubberTopPadding = effectiveTopBarDp + 10.dp + effectivePageCounterDp + 12.dp
         AnimatedVisibility(
             visible = scrubberVisible,
             enter = slideInHorizontally(MaterialTheme.motionScheme.defaultSpatialSpec()) { -it } +
@@ -813,9 +859,10 @@ fun ReaderScreen(
                 fadeOut(MaterialTheme.motionScheme.defaultEffectsSpec()),
             modifier = Modifier
                 .align(AbsoluteAlignment.CenterLeft)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(top = 72.dp, bottom = if (bottomBarVisible) 92.dp else 24.dp),
+                .padding(
+                    top = scrubberTopPadding,
+                    bottom = if (bottomBarVisible) effectiveBottomBarDp + 12.dp else navBarInsetBottom + 24.dp,
+                ),
         ) {
             VerticalPageScrubberHandle(
                 currentPage = if (isHandleDragging) handlePreviewPage else state.currentPage,
@@ -1275,12 +1322,12 @@ private fun VerticalPageScrubberHandle(
         label = "gripColor",
     )
 
-    // Keep physical left-edge alignment and bubble placement independent of RTL/LTR locale.
+    // Keep physical left-edge alignment independent of RTL/LTR locale.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         BoxWithConstraints(
             modifier = modifier
                 .fillMaxHeight()
-                .width(168.dp),
+                .width(44.dp),
         ) {
             val thumbHeightPx = with(density) { thumbHeight.toPx() }
             val trackHeightPx = constraints.maxHeight.toFloat()
@@ -1288,7 +1335,6 @@ private fun VerticalPageScrubberHandle(
             val latestMaxTravelPx by rememberUpdatedState(maxTravelPx)
             val thumbOffsetY = (displayedFraction * maxTravelPx).roundToInt()
 
-            // Handle thumb + adjacent opaque page indicator (X / Y) placed 6dp from the visible handle
             Box(
                 contentAlignment = Alignment.CenterStart,
                 modifier = Modifier.offset { IntOffset(x = 0, y = thumbOffsetY) },
@@ -1353,44 +1399,6 @@ private fun VerticalPageScrubberHandle(
                             }
                         }
                     }
-                }
-
-                val badgeContainerColor by animateColorAsState(
-                    targetValue = if (isDragging) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHighest
-                    },
-                    animationSpec = motion.fastEffectsSpec(),
-                    label = "badgeContainerColor",
-                )
-                val badgeContentColor by animateColorAsState(
-                    targetValue = if (isDragging) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    animationSpec = motion.fastEffectsSpec(),
-                    label = "badgeContentColor",
-                )
-                Surface(
-                    color = badgeContainerColor,
-                    contentColor = badgeContentColor,
-                    shape = RoundedCornerShape(50),
-                    shadowElevation = if (isDragging) 4.dp else 2.dp,
-                    border = if (isDragging) null else androidx.compose.foundation.BorderStroke(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                    ),
-                    modifier = Modifier.padding(start = thumbWidth + 6.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.rdr_page_indicator, currentPage + 1, pageCount),
-                        style = MaterialTheme.typography.labelLargeEmphasized,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
                 }
             }
         }

@@ -169,37 +169,6 @@ object KotobyIcons {
         }
     }
 
-    val Heart: ImageVector by lazy {
-        vec("Heart") {
-            stroked(1.9f) {
-                moveTo(20.84f, 4.61f)
-                arcToRelative(5.5f, 5.5f, 0f, false, false, -7.78f, 0f)
-                lineTo(12f, 5.67f)
-                lineToRelative(-1.06f, -1.06f)
-                arcToRelative(5.5f, 5.5f, 0f, false, false, -7.78f, 7.78f)
-                lineToRelative(1.06f, 1.06f)
-                lineTo(12f, 21.23f)
-                lineToRelative(7.78f, -7.78f)
-                lineToRelative(1.06f, -1.06f)
-                arcToRelative(5.5f, 5.5f, 0f, false, false, 0f, -7.78f)
-                close()
-            }
-        }
-    }
-
-    val HeartFilled: ImageVector by lazy {
-        vec("HeartFilled") {
-            filled {
-                moveTo(12f, 21.23f)
-                lineToRelative(-7.78f, -7.78f)
-                arcToRelative(5.5f, 5.5f, 0f, false, true, 7.78f, -7.78f)
-                lineTo(12f, 5.67f)
-                arcToRelative(5.5f, 5.5f, 0f, false, true, 7.78f, 7.78f)
-                close()
-            }
-        }
-    }
-
     val Folder: ImageVector by lazy {
         vec("Folder") {
             stroked(1.9f) {

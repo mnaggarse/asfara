@@ -50,7 +50,6 @@ interface LibraryRepository {
     ): Long
     suspend fun updateProgress(bookId: Long, pageIndex: Int)
     suspend fun updateCoverPath(bookId: Long, coverPath: String?)
-    suspend fun toggleFavorite(bookId: Long, favorite: Boolean)
     suspend fun renameBook(bookId: Long, newTitle: String)
     suspend fun updatePagingPrefs(bookId: Long, scrollMode: PageScrollMode?, direction: ReadingDirection?)
     suspend fun updateCropPrefs(bookId: Long, crop: CropSettings)
@@ -148,10 +147,6 @@ class RoomLibraryRepository @Inject constructor(
         if (oldPath != null && oldPath != coverPath) {
             deleteCoverIfOwned(oldPath)
         }
-    }
-
-    override suspend fun toggleFavorite(bookId: Long, favorite: Boolean) {
-        bookDao.updateFavorite(bookId, favorite)
     }
 
     override suspend fun renameBook(bookId: Long, newTitle: String) {

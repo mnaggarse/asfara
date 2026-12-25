@@ -98,6 +98,7 @@ import com.mnaggarse.kotoby.core.model.ToolStyle
 import kotlin.math.roundToInt
 
 private val PaletteRgbInts: List<Int> = AnnotationColorSwatches.map { (it and 0xFFFFFFL).toInt() }
+private val MenuPaletteRgbInts: List<Int> = PaletteRgbInts + listOf(0xFFFFFF, 0x000000)
 private val ExtendedFillRgbInts: List<Int> = listOf(0xFFFFFF, 0xFEF9C3, 0xDCFCE7, 0xDBEAFE, 0xFCE7F3, 0xFEE2E2, 0x1E293B)
 
 fun annotToolLabelRes(tool: AnnotTool): Int = when (tool) {
@@ -314,11 +315,11 @@ fun AnnotateBottomDock(
                         onSelectTool(if (activeTool == AnnotTool.ERASER) AnnotTool.NONE else AnnotTool.ERASER)
                     }
                     VerticalDivider(modifier = Modifier.height(28.dp).padding(horizontal = 2.dp))
-                    IconButton(onClick = onUndo, enabled = canUndo, shapes = IconButtonDefaults.shapes()) {
-                        Icon(KotobyIcons.Undo, contentDescription = stringResource(R.string.rdr_undo))
-                    }
                     IconButton(onClick = onRedo, enabled = canRedo, shapes = IconButtonDefaults.shapes()) {
                         Icon(KotobyIcons.Redo, contentDescription = stringResource(R.string.rdr_redo))
+                    }
+                    IconButton(onClick = onUndo, enabled = canUndo, shapes = IconButtonDefaults.shapes()) {
+                        Icon(KotobyIcons.Undo, contentDescription = stringResource(R.string.rdr_undo))
                     }
                 }
             }
@@ -438,6 +439,8 @@ private fun InlineToolStyleStrip(
         (tool == AnnotTool.FREE_TEXT && style.borderColorRgb != null)
     // Opacity strictly disabled for Highlight & Ink Highlight (always 100% Darken)
     val showOpacity = tool.supportsOpacity
+    var colorMenuOpen by remember { mutableStateOf(false) }
+    val colorDesc = stringResource(if (tool == AnnotTool.FREE_TEXT) R.string.rdr_custom_fg else R.string.rdr_annot_color)
 
     Column(
         modifier = Modifier
@@ -447,24 +450,113 @@ private fun InlineToolStyleStrip(
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Primary color row (stroke / markup / text color)
+        // Single compact row: color picker button + width / opacity sliders
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = stringResource(if (tool == AnnotTool.FREE_TEXT) R.string.rdr_custom_fg else R.string.rdr_annot_color),
-                style = MaterialTheme.typography.labelSmallEmphasized,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            ColorSwatchRow(
-                colorsRgb = PaletteRgbInts,
-                selectedRgb = style.colorRgb,
-                onSelect = { rgb -> onUpdate { it.copy(colorRgb = rgb) } },
-            )
+            Box {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable { colorMenuOpen = true }
+                        .semantics {
+                            contentDescription = colorDesc
+                            role = Role.Button
+                        },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(Color(style.colorRgb or 0xFF000000.toInt()))
+                            .border(1.5.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), CircleShape),
+                    )
+                }
+                DropdownMenu(
+                    expanded = colorMenuOpen,
+                    onDismissRequest = { colorMenuOpen = false },
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = colorDesc,
+                            style = MaterialTheme.typography.labelMediumEmphasized,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        MenuPaletteRgbInts.chunked(4).forEach { rowColors ->
+                            ColorSwatchRow(
+                                colorsRgb = rowColors,
+                                selectedRgb = style.colorRgb,
+                                onSelect = { rgb ->
+                                    onUpdate { it.copy(colorRgb = rgb) }
+                                    colorMenuOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!showWidth && !showOpacity) {
+                Text(
+                    text = colorDesc,
+                    style = MaterialTheme.typography.labelMediumEmphasized,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (showWidth) {
+                val range = if (tool == AnnotTool.INK_HIGHLIGHT) 4f..36f else 1f..12f
+                val wSlider = remember(tool) { SliderState(value = style.borderWidth.coerceIn(range), trackRange = range) }
+                LaunchedEffect(style.borderWidth) { wSlider.value = style.borderWidth.coerceIn(range) }
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "${style.borderWidth.roundToInt()}pt",
+                        style = MaterialTheme.typography.labelSmallEmphasized,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Slider(
+                        state = wSlider,
+                        onValueChange = { v ->
+                            wSlider.value = v
+                            onUpdate { it.copy(borderWidth = v) }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            if (showOpacity) {
+                val oSlider = remember(tool) { SliderState(value = style.opacity.coerceIn(0.1f, 1f), trackRange = 0.1f..1f) }
+                LaunchedEffect(style.opacity) { oSlider.value = style.opacity.coerceIn(0.1f, 1f) }
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "${(style.opacity * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmallEmphasized,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Slider(
+                        state = oSlider,
+                        onValueChange = { v ->
+                            oSlider.value = v
+                            onUpdate { it.copy(opacity = v) }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
 
         // Fill color (and border color for FreeText)
@@ -504,7 +596,7 @@ private fun InlineToolStyleStrip(
             }
         }
 
-        // FreeText font size & alignment
+        // Font size & alignment for FreeText
         if (tool == AnnotTool.FREE_TEXT) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -548,62 +640,6 @@ private fun InlineToolStyleStrip(
             }
         }
 
-        // Width and/or Opacity sliders in a single compact row
-        if (showWidth || showOpacity) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (showWidth) {
-                    val range = if (tool == AnnotTool.INK_HIGHLIGHT) 4f..36f else 1f..12f
-                    val wSlider = remember(tool) { SliderState(value = style.borderWidth.coerceIn(range), trackRange = range) }
-                    LaunchedEffect(style.borderWidth) { wSlider.value = style.borderWidth.coerceIn(range) }
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = "${style.borderWidth.roundToInt()}pt",
-                            style = MaterialTheme.typography.labelSmallEmphasized,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Slider(
-                            state = wSlider,
-                            onValueChange = { v ->
-                                wSlider.value = v
-                                onUpdate { it.copy(borderWidth = v) }
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-                if (showOpacity) {
-                    val oSlider = remember(tool) { SliderState(value = style.opacity.coerceIn(0.1f, 1f), trackRange = 0.1f..1f) }
-                    LaunchedEffect(style.opacity) { oSlider.value = style.opacity.coerceIn(0.1f, 1f) }
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = "${(style.opacity * 100).roundToInt()}%",
-                            style = MaterialTheme.typography.labelSmallEmphasized,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Slider(
-                            state = oSlider,
-                            onValueChange = { v ->
-                                oSlider.value = v
-                                onUpdate { it.copy(opacity = v) }
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -699,11 +735,13 @@ fun SelectedAnnotationToolbar(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(stringResource(R.string.rdr_annot_color), style = MaterialTheme.typography.labelMediumEmphasized)
-                        ColorSwatchRow(
-                            colorsRgb = PaletteRgbInts,
-                            selectedRgb = annot.colorRgb,
-                            onSelect = { rgb -> onChangeColor(rgb) },
-                        )
+                        MenuPaletteRgbInts.chunked(4).forEach { rowColors ->
+                            ColorSwatchRow(
+                                colorsRgb = rowColors,
+                                selectedRgb = annot.colorRgb,
+                                onSelect = { rgb -> onChangeColor(rgb) },
+                            )
+                        }
                         if (annot.type == AnnotationType.SQUARE || annot.type == AnnotationType.CIRCLE || annot.type == AnnotationType.FREE_TEXT) {
                             Text(stringResource(R.string.rdr_fill_color), style = MaterialTheme.typography.labelMediumEmphasized)
                             NullableColorRow(

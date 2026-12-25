@@ -127,12 +127,12 @@ data class AnnotationPreferences(
 }
 
 fun defaultToolStyle(tool: AnnotTool): ToolStyle = when (tool) {
-    AnnotTool.HIGHLIGHT -> ToolStyle(colorRgb = 0xFEF08A, borderWidth = 1f, opacity = 1f)
+    AnnotTool.HIGHLIGHT -> ToolStyle(colorRgb = 0xFFFF00, borderWidth = 1f, opacity = 1f)
     AnnotTool.UNDERLINE -> ToolStyle(colorRgb = 0x2563EB, borderWidth = 1.6f, opacity = 1f)
     AnnotTool.STRIKEOUT -> ToolStyle(colorRgb = 0xEF4444, borderWidth = 1.6f, opacity = 1f)
     AnnotTool.SQUIGGLY -> ToolStyle(colorRgb = 0xDC2626, borderWidth = 1.5f, opacity = 1f)
     AnnotTool.INK -> ToolStyle(colorRgb = 0xEF4444, borderWidth = 2.8f, opacity = 1f)
-    AnnotTool.INK_HIGHLIGHT -> ToolStyle(colorRgb = 0xFEF08A, borderWidth = 14f, opacity = 1f)
+    AnnotTool.INK_HIGHLIGHT -> ToolStyle(colorRgb = 0xFFFF00, borderWidth = 14f, opacity = 1f)
     AnnotTool.SQUARE -> ToolStyle(colorRgb = 0xEF4444, fillColorRgb = null, borderWidth = 2.5f, opacity = 1f)
     AnnotTool.CIRCLE -> ToolStyle(colorRgb = 0x2563EB, fillColorRgb = null, borderWidth = 2.5f, opacity = 1f)
     AnnotTool.LINE -> ToolStyle(colorRgb = 0x1E293B, borderWidth = 2.5f, opacity = 1f)

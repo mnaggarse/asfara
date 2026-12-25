@@ -25,7 +25,6 @@ enum class BookFilter {
     READING,
     FINISHED,
     UNREAD,
-    FAVORITES,
 }
 
 @Serializable
@@ -38,7 +37,6 @@ data class Book(
     val currentPage: Int = 0,
     val coverPath: String? = null,
     val fileSizeBytes: Long = 0L,
-    val isFavorite: Boolean = false,
     val addedAtEpochMs: Long = 0L,
     val lastOpenedAtEpochMs: Long? = null,
     val scrollModeOverride: PageScrollMode? = null,

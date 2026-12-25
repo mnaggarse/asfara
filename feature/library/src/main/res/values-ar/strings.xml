@@ -11,7 +11,6 @@
     <string name="lib_filter_reading">قيد القراءة</string>
     <string name="lib_filter_finished">مكتمل</string>
     <string name="lib_filter_unread">لم يُقرأ</string>
-    <string name="lib_filter_favorites">المفضلة</string>
     <string name="lib_sort_recent">الأحدث قراءة</string>
     <string name="lib_sort_title">الاسم</string>
     <string name="lib_sort_progress">نسبة التقدم</string>
@@ -34,7 +33,6 @@
     <string name="lib_importing">جارٍ إضافة %1$d كتاب…</string>
     <string name="lib_pruned_notice">تمت إزالة %1$d كتاب مفقود تلقائياً</string>
     <string name="lib_no_results">لا توجد كتب مطابقة</string>
-    <string name="lib_favorite">مفضل</string>
     <string name="lib_sort">ترتيب</string>
     <string name="lib_delete_collection">حذف المجموعة</string>
     <string name="lib_no_collections">لا توجد مجموعات بعد. أنشئ مجموعة لتنظيم كتبك.</string>
@@ -48,9 +46,6 @@
     <string name="lib_page_number">صفحة %1$d</string>
     <string name="lib_view_and_filter">العرض والتصفية</string>
     <string name="lib_menu_view">طريقة العرض</string>
-    <string name="lib_menu_filter">التصفية</string>
-    <string name="lib_add_to_favorites">إضافة إلى المفضلة</string>
-    <string name="lib_remove_from_favorites">إزالة من المفضلة</string>
     <string name="lib_search_results_count">النتائج (%1$d)</string>
     <string name="lib_search_all_books">كل الكتب (%1$d)</string>
     <string name="lib_back">رجوع</string>

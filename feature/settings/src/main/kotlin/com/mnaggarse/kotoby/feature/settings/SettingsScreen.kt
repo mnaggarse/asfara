@@ -551,6 +551,7 @@ fun SettingsScreen(
                         onClick = { viewModel.setStraightenHighlighter(!settings.straightenHighlighter) },
                         shapes = ListItemDefaults.segmentedShapes(index = 0, count = 2),
                         colors = segmentedColors,
+                        verticalAlignment = Alignment.CenterVertically,
                         leadingContent = {
                             Icon(
                                 imageVector = KotobyIcons.HighlighterPen,
@@ -605,6 +606,7 @@ fun SettingsScreen(
                         onClick = { showLicenses = true },
                         shapes = ListItemDefaults.segmentedShapes(index = 1, count = 2),
                         colors = segmentedColors,
+                        verticalAlignment = Alignment.CenterVertically,
                         supportingContent = { Text(stringResource(R.string.set_licenses_desc)) },
                         trailingContent = { Icon(KotobyIcons.ChevronRight, contentDescription = null) },
                     ) {

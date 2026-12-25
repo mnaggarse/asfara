@@ -24,6 +24,7 @@ data class BookEntity(
     val currentPage: Int = 0,
     val coverPath: String? = null,
     val fileSizeBytes: Long = 0L,
+    // Legacy column retained for Room schema v1 compatibility (favorites feature removed).
     val isFavorite: Boolean = false,
     val addedAtEpochMs: Long = 0L,
     val lastOpenedAtEpochMs: Long? = null,
@@ -103,7 +104,6 @@ fun BookEntity.toDomain(collectionIds: List<Long> = emptyList()): Book = Book(
     currentPage = currentPage,
     coverPath = coverPath,
     fileSizeBytes = fileSizeBytes,
-    isFavorite = isFavorite,
     addedAtEpochMs = addedAtEpochMs,
     lastOpenedAtEpochMs = lastOpenedAtEpochMs,
     scrollModeOverride = scrollModeOverride?.let { runCatching { PageScrollMode.valueOf(it) }.getOrNull() },

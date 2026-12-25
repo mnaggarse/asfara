@@ -105,7 +105,6 @@ class LibraryViewModel @Inject constructor(
                         BookFilter.READING -> book.status == BookStatus.READING
                         BookFilter.FINISHED -> book.status == BookStatus.FINISHED
                         BookFilter.UNREAD -> book.status == BookStatus.UNREAD
-                        BookFilter.FAVORITES -> book.isFavorite
                     }
                 }
             }
@@ -219,10 +218,6 @@ class LibraryViewModel @Inject constructor(
 
     fun setSearchQuery(query: String) {
         searchQuery.value = query
-    }
-
-    fun toggleFavorite(book: Book) {
-        viewModelScope.launch { libraryRepository.toggleFavorite(book.id, !book.isFavorite) }
     }
 
     fun renameBook(bookId: Long, newTitle: String) {
