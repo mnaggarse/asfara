@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -31,6 +33,7 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumFlexibleTopAppBar
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedListItem
@@ -86,6 +89,7 @@ fun SettingsScreen(
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var showLicenses by rememberSaveable { mutableStateOf(false) }
     var showLanguageSheet by rememberSaveable { mutableStateOf(false) }
+    var showAuthorDialog by rememberSaveable { mutableStateOf(false) }
 
     val segmentedColors = ListItemDefaults.segmentedColors(
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -467,6 +471,31 @@ fun SettingsScreen(
                 }
             }
 
+            // Annotations section
+            item {
+                SectionHeader(stringResource(R.string.set_section_annotations))
+                SegmentedListItem(
+                    onClick = { showAuthorDialog = true },
+                    shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
+                    colors = segmentedColors,
+                    leadingContent = {
+                        Icon(
+                            imageVector = KotobyIcons.FreeText,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    },
+                    supportingContent = { Text(settings.annotationAuthor) },
+                    trailingContent = {
+                        Icon(
+                            imageVector = KotobyIcons.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                ) { Text(stringResource(R.string.set_annot_author)) }
+            }
+
             // About & Licenses
             item {
                 SectionHeader(stringResource(R.string.set_section_about))
@@ -500,6 +529,48 @@ fun SettingsScreen(
                 showLanguageSheet = false
             },
             onDismiss = { showLanguageSheet = false },
+        )
+    }
+
+    if (showAuthorDialog) {
+        var authorDraft by rememberSaveable(settings.annotationAuthor) {
+            mutableStateOf(settings.annotationAuthor)
+        }
+        AlertDialog(
+            onDismissRequest = { showAuthorDialog = false },
+            title = { Text(stringResource(R.string.set_annot_author)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.set_annot_author_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = authorDraft,
+                        onValueChange = { authorDraft = it },
+                        placeholder = { Text(stringResource(R.string.set_annot_author_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.setAnnotationAuthor(authorDraft)
+                        showAuthorDialog = false
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                ) {
+                    Text(stringResource(R.string.set_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAuthorDialog = false }) {
+                    Text(stringResource(R.string.set_cancel))
+                }
+            },
         )
     }
 

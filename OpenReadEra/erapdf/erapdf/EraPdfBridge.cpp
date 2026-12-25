@@ -209,6 +209,9 @@ void MuPdfBridge::process(CmdRequest &request, CmdResponse &response)
         case CMD_REQ_PDF_SET_ANNOT_FONT:
             processSetAnnotFont(request, response);
             break;
+        case CMD_REQ_PDF_RENDER_CLEAN:
+            processRenderClean(request, response);
+            break;
         default:
             LE("Unknown request: %d", request.cmd);
             response.result = RES_UNKNOWN_CMD;

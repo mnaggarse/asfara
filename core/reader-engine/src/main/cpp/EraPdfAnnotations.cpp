@@ -27,6 +27,13 @@ constexpr int ANNOT_TYPE_TEXT = 4;
 constexpr int ANNOT_TYPE_INK = 5;
 constexpr int ANNOT_TYPE_FREETEXT = 6;
 constexpr int ANNOT_TYPE_INK_HIGHLIGHT = 7;
+constexpr int ANNOT_TYPE_SQUIGGLY = 8;
+constexpr int ANNOT_TYPE_SQUARE = 9;
+constexpr int ANNOT_TYPE_CIRCLE = 10;
+constexpr int ANNOT_TYPE_LINE = 11;
+constexpr int ANNOT_TYPE_ARROW = 12;
+
+constexpr float KAPPA = 0.5522847498f;
 
 fz_buffer *copyToFzBuffer(fz_context *ctx, const void *data, size_t size) {
     unsigned char *mem = static_cast<unsigned char *>(fz_malloc(ctx, size > 0 ? static_cast<int>(size) : 1));
@@ -41,10 +48,15 @@ bool toFzAnnotType(int t, fz_annot_type *out) {
         case ANNOT_TYPE_HIGHLIGHT: *out = FZ_ANNOT_HIGHLIGHT; return true;
         case ANNOT_TYPE_UNDERLINE: *out = FZ_ANNOT_UNDERLINE; return true;
         case ANNOT_TYPE_STRIKEOUT: *out = FZ_ANNOT_STRIKEOUT; return true;
+        case ANNOT_TYPE_SQUIGGLY: *out = FZ_ANNOT_SQUIGGLY; return true;
         case ANNOT_TYPE_TEXT: *out = FZ_ANNOT_TEXT; return true;
         case ANNOT_TYPE_INK: *out = FZ_ANNOT_INK; return true;
         case ANNOT_TYPE_INK_HIGHLIGHT: *out = FZ_ANNOT_INK; return true;
         case ANNOT_TYPE_FREETEXT: *out = FZ_ANNOT_FREETEXT; return true;
+        case ANNOT_TYPE_SQUARE: *out = FZ_ANNOT_SQUARE; return true;
+        case ANNOT_TYPE_CIRCLE: *out = FZ_ANNOT_CIRCLE; return true;
+        case ANNOT_TYPE_LINE: *out = FZ_ANNOT_LINE; return true;
+        case ANNOT_TYPE_ARROW: *out = FZ_ANNOT_LINE; return true;
         default: return false;
     }
 }
@@ -54,9 +66,13 @@ int fromFzAnnotType(fz_annot_type t) {
         case FZ_ANNOT_HIGHLIGHT: return ANNOT_TYPE_HIGHLIGHT;
         case FZ_ANNOT_UNDERLINE: return ANNOT_TYPE_UNDERLINE;
         case FZ_ANNOT_STRIKEOUT: return ANNOT_TYPE_STRIKEOUT;
+        case FZ_ANNOT_SQUIGGLY: return ANNOT_TYPE_SQUIGGLY;
         case FZ_ANNOT_TEXT: return ANNOT_TYPE_TEXT;
         case FZ_ANNOT_INK: return ANNOT_TYPE_INK;
         case FZ_ANNOT_FREETEXT: return ANNOT_TYPE_FREETEXT;
+        case FZ_ANNOT_SQUARE: return ANNOT_TYPE_SQUARE;
+        case FZ_ANNOT_CIRCLE: return ANNOT_TYPE_CIRCLE;
+        case FZ_ANNOT_LINE: return ANNOT_TYPE_LINE;
         default: return 0;
     }
 }
@@ -89,28 +105,102 @@ std::string readPdfUtf8String(fz_context *ctx, pdf_document *doc, pdf_obj *obj) 
     return out;
 }
 
-void setAnnotColor(fz_context *ctx, pdf_document *doc, pdf_obj *obj, const float color[3]) {
+void setRgbArray(fz_context *ctx, pdf_document *doc, pdf_obj *dict, const char *key, const float color[3]) {
     pdf_obj *col = pdf_new_array(ctx, doc, 3);
     pdf_array_push_drop(ctx, col, pdf_new_real(ctx, doc, std::clamp(color[0], 0.f, 1.f)));
     pdf_array_push_drop(ctx, col, pdf_new_real(ctx, doc, std::clamp(color[1], 0.f, 1.f)));
     pdf_array_push_drop(ctx, col, pdf_new_real(ctx, doc, std::clamp(color[2], 0.f, 1.f)));
-    pdf_dict_put_drop(ctx, obj, PDF_NAME_C, col);
+    pdf_dict_puts_drop(ctx, dict, key, col);
+}
+
+bool readRgbArray(fz_context *ctx, pdf_obj *obj, float out[3]) {
+    if (!obj || !pdf_is_array(ctx, obj) || pdf_array_len(ctx, obj) < 3) return false;
+    for (int i = 0; i < 3; ++i) out[i] = std::clamp(pdf_to_real(ctx, pdf_array_get(ctx, obj, i)), 0.f, 1.f);
+    return true;
+}
+
+void setBorderWidth(fz_context *ctx, pdf_document *doc, pdf_obj *dict, float width) {
+    pdf_obj *bs = pdf_new_dict(ctx, doc, 2);
+    pdf_dict_puts_drop(ctx, bs, "Type", pdf_new_name(ctx, doc, "Border"));
+    pdf_dict_puts_drop(ctx, bs, "W", pdf_new_real(ctx, doc, std::max(0.f, width)));
+    pdf_dict_put_drop(ctx, dict, PDF_NAME_BS, bs);
+}
+
+float readBorderWidth(fz_context *ctx, pdf_obj *dict, float fallback = 2.f) {
+    pdf_obj *bsObj = pdf_dict_get(ctx, dict, PDF_NAME_BS);
+    if (bsObj && pdf_is_dict(ctx, bsObj)) {
+        pdf_obj *wObj = pdf_dict_get(ctx, bsObj, PDF_NAME_W);
+        if (wObj) return std::max(0.f, pdf_to_real(ctx, wObj));
+    }
+    pdf_obj *borderArr = pdf_dict_gets(ctx, dict, "Border");
+    if (borderArr && pdf_is_array(ctx, borderArr) && pdf_array_len(ctx, borderArr) >= 3) {
+        return std::max(0.f, pdf_to_real(ctx, pdf_array_get(ctx, borderArr, 2)));
+    }
+    return fallback;
+}
+
+void setFreeTextBorderColor(fz_context *ctx, pdf_document *doc, pdf_obj *annotObj, bool hasBorderColor, const float color[3]) {
+    pdf_obj *mk = pdf_dict_gets(ctx, annotObj, "MK");
+    if (!hasBorderColor) {
+        if (mk && pdf_is_dict(ctx, mk)) {
+            pdf_dict_dels(ctx, mk, "BC");
+        }
+        return;
+    }
+    if (!mk || !pdf_is_dict(ctx, mk)) {
+        mk = pdf_new_dict(ctx, doc, 1);
+        pdf_dict_puts_drop(ctx, annotObj, "MK", mk);
+    }
+    setRgbArray(ctx, doc, mk, "BC", color);
+}
+
+bool readFreeTextBorderColor(fz_context *ctx, pdf_obj *annotObj, float out[3]) {
+    pdf_obj *mk = pdf_dict_gets(ctx, annotObj, "MK");
+    if (!mk || !pdf_is_dict(ctx, mk)) return false;
+    return readRgbArray(ctx, pdf_dict_gets(ctx, mk, "BC"), out);
+}
+
+void setLineEndpointsPdf(fz_context *ctx, pdf_document *doc, pdf_obj *annotObj, fz_point p0, fz_point p1, bool isArrow) {
+    pdf_obj *lArr = pdf_new_array(ctx, doc, 4);
+    pdf_array_push_drop(ctx, lArr, pdf_new_real(ctx, doc, p0.x));
+    pdf_array_push_drop(ctx, lArr, pdf_new_real(ctx, doc, p0.y));
+    pdf_array_push_drop(ctx, lArr, pdf_new_real(ctx, doc, p1.x));
+    pdf_array_push_drop(ctx, lArr, pdf_new_real(ctx, doc, p1.y));
+    pdf_dict_puts_drop(ctx, annotObj, "L", lArr);
+
+    pdf_obj *leArr = pdf_new_array(ctx, doc, 2);
+    pdf_array_push_drop(ctx, leArr, pdf_new_name(ctx, doc, "None"));
+    pdf_array_push_drop(ctx, leArr, pdf_new_name(ctx, doc, isArrow ? "OpenArrow" : "None"));
+    pdf_dict_puts_drop(ctx, annotObj, "LE", leArr);
+}
+
+bool lineHasArrowEnding(fz_context *ctx, pdf_obj *annotObj) {
+    pdf_obj *le = pdf_dict_gets(ctx, annotObj, "LE");
+    if (!le || !pdf_is_array(ctx, le) || pdf_array_len(ctx, le) < 2) return false;
+    for (int i = 0; i < 2; ++i) {
+        pdf_obj *it = pdf_array_get(ctx, le, i);
+        if (it && pdf_is_name(ctx, it)) {
+            const char *nm = pdf_to_name(ctx, it);
+            if (nm && (strcmp(nm, "OpenArrow") == 0 || strcmp(nm, "ClosedArrow") == 0 ||
+                       strcmp(nm, "ROpenArrow") == 0 || strcmp(nm, "RClosedArrow") == 0)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 fz_point normToPage(const fz_rect &bounds, float nx, float ny) {
-    fz_point pt;
-    pt.x = bounds.x0 + nx * (bounds.x1 - bounds.x0);
-    pt.y = bounds.y0 + ny * (bounds.y1 - bounds.y0);
-    return pt;
+    return {
+        bounds.x0 + nx * (bounds.x1 - bounds.x0),
+        bounds.y0 + ny * (bounds.y1 - bounds.y0)
+    };
 }
 
 fz_point pageToNorm(const fz_rect &bounds, fz_point pt) {
     float w = std::max(1e-4f, bounds.x1 - bounds.x0);
     float h = std::max(1e-4f, bounds.y1 - bounds.y0);
-    fz_point n;
-    n.x = (pt.x - bounds.x0) / w;
-    n.y = (pt.y - bounds.y0) / h;
-    return n;
+    return {(pt.x - bounds.x0) / w, (pt.y - bounds.y0) / h};
 }
 
 fz_point pdfToPage(pdf_page *page, fz_point pdfPt) {
@@ -131,7 +221,14 @@ void appendFloat(std::string &s, float v) {
     s += buf;
 }
 
-void putExtGState(fz_context *ctx, pdf_document *doc, pdf_obj *apObj, float alpha, const char *blendMode) {
+void putExtGState(
+    fz_context *ctx,
+    pdf_document *doc,
+    pdf_obj *apObj,
+    float alpha,
+    const char *blendMode,
+    pdf_obj *smaskDict = nullptr
+) {
     pdf_obj *res = pdf_dict_get(ctx, apObj, PDF_NAME_Resources);
     if (!res) {
         res = pdf_new_dict(ctx, doc, 2);
@@ -142,20 +239,41 @@ void putExtGState(fz_context *ctx, pdf_document *doc, pdf_obj *apObj, float alph
         gsDict = pdf_new_dict(ctx, doc, 1);
         pdf_dict_puts_drop(ctx, res, "ExtGState", gsDict);
     }
-    pdf_obj *gs = pdf_new_dict(ctx, doc, 4);
+    pdf_obj *gs = pdf_new_dict(ctx, doc, 5);
     pdf_dict_puts_drop(ctx, gs, "Type", pdf_new_name(ctx, doc, "ExtGState"));
     pdf_dict_puts_drop(ctx, gs, "ca", pdf_new_real(ctx, doc, alpha));
     pdf_dict_puts_drop(ctx, gs, "CA", pdf_new_real(ctx, doc, alpha));
     if (blendMode && blendMode[0] != '\0') {
         pdf_dict_puts_drop(ctx, gs, "BM", pdf_new_name(ctx, doc, blendMode));
     }
+    if (smaskDict) {
+        pdf_dict_puts_drop(ctx, gs, "SMask", smaskDict);
+    }
     pdf_dict_puts_drop(ctx, gsDict, "GS0", gs);
 }
 
-void setApStream(fz_context *ctx, pdf_document *doc, pdf_annot *annot, const fz_rect &pdfBbox, const std::string &ops, float alpha, const char *blendMode = nullptr, pdf_obj *fontDictOrNull = nullptr) {
+void setApStream(
+    fz_context *ctx,
+    pdf_document *doc,
+    pdf_annot *annot,
+    const fz_rect &pdfBbox,
+    const std::string &ops,
+    float alpha,
+    const char *blendMode = nullptr,
+    pdf_obj *fontDictOrNull = nullptr,
+    pdf_obj *smaskDict = nullptr,
+    bool transparencyGroup = false
+) {
     fz_matrix identity = fz_identity;
     pdf_obj *apObj = pdf_new_xobject(ctx, doc, &pdfBbox, &identity);
-    putExtGState(ctx, doc, apObj, alpha, blendMode);
+    putExtGState(ctx, doc, apObj, alpha, blendMode, smaskDict);
+    if (transparencyGroup) {
+        pdf_obj *group = pdf_new_dict(ctx, doc, 3);
+        pdf_dict_puts_drop(ctx, group, "Type", pdf_new_name(ctx, doc, "Group"));
+        pdf_dict_puts_drop(ctx, group, "S", pdf_new_name(ctx, doc, "Transparency"));
+        pdf_dict_puts_drop(ctx, group, "CS", pdf_new_name(ctx, doc, "DeviceRGB"));
+        pdf_dict_puts_drop(ctx, apObj, "Group", group);
+    }
 
     if (fontDictOrNull) {
         pdf_obj *res = pdf_dict_get(ctx, apObj, PDF_NAME_Resources);
@@ -189,6 +307,13 @@ void setApStream(fz_context *ctx, pdf_document *doc, pdf_annot *annot, const fz_
     }
 }
 
+void setAnnotRect(fz_context *ctx, pdf_document *doc, pdf_page *page, pdf_annot *annot, const fz_rect &bbox) {
+    pdf_dict_put_drop(ctx, annot->obj, PDF_NAME_Rect, pdf_new_rect(ctx, doc, &bbox));
+    annot->rect = bbox;
+    annot->pagerect = bbox;
+    fz_transform_rect(&annot->pagerect, &page->ctm);
+}
+
 void buildMarkupAppearance(
     fz_context *ctx,
     pdf_document *doc,
@@ -210,10 +335,7 @@ void buildMarkupAppearance(
         }
     }
     bbox.x0 -= 2.f; bbox.y0 -= 2.f; bbox.x1 += 2.f; bbox.y1 += 2.f;
-    pdf_dict_put_drop(ctx, annot->obj, PDF_NAME_Rect, pdf_new_rect(ctx, doc, &bbox));
-    annot->rect = bbox;
-    annot->pagerect = bbox;
-    fz_transform_rect(&annot->pagerect, &page->ctm);
+    setAnnotRect(ctx, doc, page, annot, bbox);
 
     std::string ops;
     ops += "q /GS0 gs ";
@@ -222,7 +344,6 @@ void buildMarkupAppearance(
         appendFloat(ops, color[1]); ops += " ";
         appendFloat(ops, color[2]); ops += " rg\n";
         for (size_t i = 0; i + 3 < pdfQuads.size(); i += 4) {
-            // Quads stored in PDF spec order: TL, TR, BL, BR
             const auto &tl = pdfQuads[i];
             const auto &tr = pdfQuads[i + 1];
             const auto &bl = pdfQuads[i + 2];
@@ -231,6 +352,41 @@ void buildMarkupAppearance(
             appendFloat(ops, br.x); ops += " "; appendFloat(ops, br.y); ops += " l ";
             appendFloat(ops, tr.x); ops += " "; appendFloat(ops, tr.y); ops += " l ";
             appendFloat(ops, tl.x); ops += " "; appendFloat(ops, tl.y); ops += " l h f\n";
+        }
+    } else if (type == ANNOT_TYPE_SQUIGGLY) {
+        appendFloat(ops, color[0]); ops += " ";
+        appendFloat(ops, color[1]); ops += " ";
+        appendFloat(ops, color[2]); ops += " RG 1 J 1 j\n";
+        for (size_t i = 0; i + 3 < pdfQuads.size(); i += 4) {
+            const auto &tl = pdfQuads[i];
+            const auto &tr = pdfQuads[i + 1];
+            const auto &bl = pdfQuads[i + 2];
+            const auto &br = pdfQuads[i + 3];
+            float h = std::max(5.f, std::hypot(tl.x - bl.x, tl.y - bl.y));
+            float lw = std::clamp(h * 0.065f, 0.7f, 1.8f);
+            float amp = std::clamp(h * 0.09f, 1.1f, 2.5f);
+            float dx = br.x - bl.x;
+            float dy = br.y - bl.y;
+            float len = std::max(1.f, std::hypot(dx, dy));
+            float ux = dx / len, uy = dy / len;
+            float nx = (tl.x - bl.x) / h, ny = (tl.y - bl.y) / h;
+            float step = std::max(2.2f, amp * 1.9f);
+            int segs = std::max(2, static_cast<int>(len / step));
+            float actualStep = len / segs;
+
+            appendFloat(ops, lw); ops += " w ";
+            float baseOff = h * 0.1f;
+            float sx = bl.x + nx * baseOff;
+            float sy = bl.y + ny * baseOff;
+            appendFloat(ops, sx); ops += " "; appendFloat(ops, sy); ops += " m ";
+            for (int s = 1; s <= segs; ++s) {
+                float dist = s * actualStep;
+                float wave = (s % 2 == 1) ? amp : -amp * 0.6f;
+                float px = bl.x + ux * dist + nx * (baseOff + wave);
+                float py = bl.y + uy * dist + ny * (baseOff + wave);
+                appendFloat(ops, px); ops += " "; appendFloat(ops, py); ops += " l ";
+            }
+            ops += "S\n";
         }
     } else {
         appendFloat(ops, color[0]); ops += " ";
@@ -252,13 +408,11 @@ void buildMarkupAppearance(
         }
     }
     ops += "Q\n";
-    // Use Darken blend mode at 100% opacity so overlapping highlights never darken while black text stays crisp.
+    // Always Darken at 100% opacity for highlights so overlaps never darken while black text stays crisp.
     const bool isHighlight = (type == ANNOT_TYPE_HIGHLIGHT);
     setApStream(ctx, doc, annot, bbox, ops, isHighlight ? 1.f : alpha, isHighlight ? "Darken" : nullptr);
 }
 
-// Checks whether an annotation's normal appearance stream uses a highlighter blend mode (/Darken or /Multiply)
-// to distinguish freehand highlighter Ink annotations from regular opaque Ink pens.
 bool annotIsHighlighterBlend(fz_context *ctx, pdf_annot *annot) {
     if (!annot || !annot->obj) return false;
     pdf_obj *apDict = pdf_dict_get(ctx, annot->obj, PDF_NAME_AP);
@@ -280,6 +434,34 @@ bool annotIsHighlighterBlend(fz_context *ctx, pdf_annot *annot) {
         }
     }
     return false;
+}
+
+// Writes smooth quadratic-to-cubic Bezier curve operators for natural ink strokes.
+void appendSmoothStrokeOps(std::string &ops, const std::vector<fz_point> &stroke) {
+    if (stroke.empty()) return;
+    appendFloat(ops, stroke[0].x); ops += " "; appendFloat(ops, stroke[0].y); ops += " m\n";
+    if (stroke.size() == 1) {
+        appendFloat(ops, stroke[0].x + 0.1f); ops += " "; appendFloat(ops, stroke[0].y + 0.1f); ops += " l\n";
+        return;
+    }
+    if (stroke.size() == 2) {
+        appendFloat(ops, stroke[1].x); ops += " "; appendFloat(ops, stroke[1].y); ops += " l\n";
+        return;
+    }
+    fz_point prev = stroke[0];
+    for (size_t i = 1; i + 1 < stroke.size(); ++i) {
+        fz_point ctrl = stroke[i];
+        fz_point mid = {(stroke[i].x + stroke[i + 1].x) * 0.5f, (stroke[i].y + stroke[i + 1].y) * 0.5f};
+        // Exact elevation of quadratic (prev, ctrl, mid) to cubic (prev, c1, c2, mid)
+        fz_point c1 = {prev.x + (2.f / 3.f) * (ctrl.x - prev.x), prev.y + (2.f / 3.f) * (ctrl.y - prev.y)};
+        fz_point c2 = {mid.x + (2.f / 3.f) * (ctrl.x - mid.x), mid.y + (2.f / 3.f) * (ctrl.y - mid.y)};
+        appendFloat(ops, c1.x); ops += " "; appendFloat(ops, c1.y); ops += " ";
+        appendFloat(ops, c2.x); ops += " "; appendFloat(ops, c2.y); ops += " ";
+        appendFloat(ops, mid.x); ops += " "; appendFloat(ops, mid.y); ops += " c\n";
+        prev = mid;
+    }
+    const fz_point &last = stroke.back();
+    appendFloat(ops, last.x); ops += " "; appendFloat(ops, last.y); ops += " l\n";
 }
 
 void buildInkAppearance(
@@ -310,10 +492,7 @@ void buildInkAppearance(
     if (first) return;
     float pad = std::max(2.f, thickness * 1.5f);
     bbox.x0 -= pad; bbox.y0 -= pad; bbox.x1 += pad; bbox.y1 += pad;
-    pdf_dict_put_drop(ctx, annot->obj, PDF_NAME_Rect, pdf_new_rect(ctx, doc, &bbox));
-    annot->rect = bbox;
-    annot->pagerect = bbox;
-    fz_transform_rect(&annot->pagerect, &page->ctm);
+    setAnnotRect(ctx, doc, page, annot, bbox);
 
     std::string ops;
     ops += "q /GS0 gs 1 J 1 j ";
@@ -322,19 +501,268 @@ void buildInkAppearance(
     appendFloat(ops, color[1]); ops += " ";
     appendFloat(ops, color[2]); ops += " RG\n";
     for (const auto &stroke : pdfPaths) {
-        if (stroke.empty()) continue;
-        appendFloat(ops, stroke[0].x); ops += " "; appendFloat(ops, stroke[0].y); ops += " m\n";
-        if (stroke.size() == 1) {
-            appendFloat(ops, stroke[0].x + 0.1f); ops += " "; appendFloat(ops, stroke[0].y + 0.1f); ops += " l\n";
-        } else {
-            for (size_t i = 1; i < stroke.size(); ++i) {
-                appendFloat(ops, stroke[i].x); ops += " "; appendFloat(ops, stroke[i].y); ops += " l\n";
-            }
-        }
+        appendSmoothStrokeOps(ops, stroke);
         ops += "S\n";
     }
     ops += "Q\n";
+    // Always Darken at 100% opacity for freehand highlighters.
     setApStream(ctx, doc, annot, bbox, ops, isHighlighter ? 1.f : alpha, isHighlighter ? "Darken" : nullptr);
+}
+
+fz_rect insetShapeRectByRD(fz_context *ctx, pdf_obj *annotObj, const fz_rect &pdfRect) {
+    pdf_obj *rd = pdf_dict_gets(ctx, annotObj, "RD");
+    if (!rd || !pdf_is_array(ctx, rd) || pdf_array_len(ctx, rd) < 4) return pdfRect;
+    float dl = std::max(0.f, pdf_to_real(ctx, pdf_array_get(ctx, rd, 0)));
+    float db = std::max(0.f, pdf_to_real(ctx, pdf_array_get(ctx, rd, 1)));
+    float dr = std::max(0.f, pdf_to_real(ctx, pdf_array_get(ctx, rd, 2)));
+    float dt = std::max(0.f, pdf_to_real(ctx, pdf_array_get(ctx, rd, 3)));
+    fz_rect out = {
+        std::min(pdfRect.x0, pdfRect.x1) + dl,
+        std::min(pdfRect.y0, pdfRect.y1) + db,
+        std::max(pdfRect.x0, pdfRect.x1) - dr,
+        std::max(pdfRect.y0, pdfRect.y1) - dt
+    };
+    if (out.x1 <= out.x0 || out.y1 <= out.y0) return pdfRect;
+    return out;
+}
+
+// Format of /KotobyErase flat array: [strokeCount, rx, ry, ptCount, u0, v0, ..., rx, ry, ptCount, ...]
+// where (u, v) and (rx, ry) are shape-local [0..1] coordinates relative to the shape's logical page rect.
+std::vector<float> readEraseMaskFlat(fz_context *ctx, pdf_obj *annotObj) {
+    std::vector<float> out;
+    pdf_obj *arr = pdf_dict_gets(ctx, annotObj, "KotobyErase");
+    if (!arr || !pdf_is_array(ctx, arr)) return out;
+    int len = pdf_array_len(ctx, arr);
+    out.reserve(len);
+    for (int i = 0; i < len; ++i) {
+        out.push_back(pdf_to_real(ctx, pdf_array_get(ctx, arr, i)));
+    }
+    return out;
+}
+
+void writeEraseMaskFlat(fz_context *ctx, pdf_document *doc, pdf_obj *annotObj, const float *data, uint32_t count) {
+    if (!data || count == 0) {
+        pdf_dict_dels(ctx, annotObj, "KotobyErase");
+        return;
+    }
+    pdf_obj *arr = pdf_new_array(ctx, doc, static_cast<int>(count));
+    for (uint32_t i = 0; i < count; ++i) {
+        pdf_array_push_drop(ctx, arr, pdf_new_real(ctx, doc, data[i]));
+    }
+    pdf_dict_puts_drop(ctx, annotObj, "KotobyErase", arr);
+}
+
+pdf_obj *buildEraseSoftMaskDict(
+    fz_context *ctx,
+    pdf_document *doc,
+    pdf_page *page,
+    const fz_rect &pdfBbox,
+    const fz_rect &logicalPdfRect,
+    const std::vector<float> &maskFlat
+) {
+    if (maskFlat.size() < 4) return nullptr;
+    size_t idx = 0;
+    int sCount = static_cast<int>(maskFlat[idx++]);
+    if (sCount <= 0) return nullptr;
+
+    // Work in page coordinates matching Kotlin's top-left (u, v) convention, then transform back to PDF space.
+    fz_rect logicalPageRect = logicalPdfRect;
+    fz_transform_rect(&logicalPageRect, &page->ctm);
+    float pageW = std::max(1.f, std::fabs(logicalPageRect.x1 - logicalPageRect.x0));
+    float pageH = std::max(1.f, std::fabs(logicalPageRect.y1 - logicalPageRect.y0));
+    float px0 = std::min(logicalPageRect.x0, logicalPageRect.x1);
+    float py0 = std::min(logicalPageRect.y0, logicalPageRect.y1);
+
+    std::string maskOps;
+    maskOps += "q\n1 g\n";
+    float bw = std::max(1.f, pdfBbox.x1 - pdfBbox.x0);
+    float bh = std::max(1.f, pdfBbox.y1 - pdfBbox.y0);
+    appendFloat(maskOps, pdfBbox.x0); maskOps += " ";
+    appendFloat(maskOps, pdfBbox.y0); maskOps += " ";
+    appendFloat(maskOps, bw); maskOps += " ";
+    appendFloat(maskOps, bh); maskOps += " re f\n";
+    maskOps += "0 g 0 G 1 J 1 j\n";
+
+    bool drewAny = false;
+    for (int s = 0; s < sCount && idx + 2 < maskFlat.size(); ++s) {
+        float rxLocal = std::max(0.001f, maskFlat[idx++]);
+        float ryLocal = std::max(0.001f, maskFlat[idx++]);
+        int ptCount = static_cast<int>(maskFlat[idx++]);
+        if (ptCount <= 0 || idx + static_cast<size_t>(ptCount) * 2 > maskFlat.size()) break;
+
+        std::vector<fz_point> pts;
+        pts.reserve(static_cast<size_t>(ptCount));
+        for (int p = 0; p < ptCount; ++p) {
+            float u = maskFlat[idx++];
+            float v = maskFlat[idx++];
+            pts.push_back(pageToPdf(page, {px0 + u * pageW, py0 + v * pageH}));
+        }
+        float lw = std::max(1.f, rxLocal * pageW + ryLocal * pageH);
+        appendFloat(maskOps, lw); maskOps += " w\n";
+        appendSmoothStrokeOps(maskOps, pts);
+        maskOps += "S\n";
+        drewAny = true;
+    }
+    maskOps += "Q\n";
+    if (!drewAny) return nullptr;
+
+    fz_matrix identity = fz_identity;
+    pdf_obj *maskXObj = pdf_new_xobject(ctx, doc, &pdfBbox, &identity);
+    pdf_obj *group = pdf_new_dict(ctx, doc, 3);
+    pdf_dict_puts_drop(ctx, group, "Type", pdf_new_name(ctx, doc, "Group"));
+    pdf_dict_puts_drop(ctx, group, "S", pdf_new_name(ctx, doc, "Transparency"));
+    pdf_dict_puts_drop(ctx, group, "CS", pdf_new_name(ctx, doc, "DeviceGray"));
+    pdf_dict_puts_drop(ctx, maskXObj, "Group", group);
+
+    fz_buffer *buf = copyToFzBuffer(ctx, maskOps.data(), maskOps.size());
+    fz_try(ctx) {
+        pdf_update_stream(ctx, doc, maskXObj, buf, 0);
+    } fz_always(ctx) {
+        fz_drop_buffer(ctx, buf);
+    } fz_catch(ctx) {
+        pdf_drop_obj(ctx, maskXObj);
+        fz_rethrow(ctx);
+    }
+
+    pdf_obj *smask = pdf_new_dict(ctx, doc, 4);
+    pdf_dict_puts_drop(ctx, smask, "Type", pdf_new_name(ctx, doc, "Mask"));
+    pdf_dict_puts_drop(ctx, smask, "S", pdf_new_name(ctx, doc, "Luminosity"));
+    pdf_dict_puts_drop(ctx, smask, "G", maskXObj);
+    pdf_obj *bc = pdf_new_array(ctx, doc, 1);
+    pdf_array_push_drop(ctx, bc, pdf_new_real(ctx, doc, 1.f));
+    pdf_dict_puts_drop(ctx, smask, "BC", bc);
+    return smask;
+}
+
+void buildShapeAppearance(
+    fz_context *ctx,
+    pdf_document *doc,
+    pdf_page *page,
+    pdf_annot *annot,
+    int type,
+    const fz_rect &pdfRectIn,
+    const float strokeColor[3],
+    bool hasFill,
+    const float fillColor[3],
+    float alpha,
+    float borderWidth
+) {
+    float lw = std::max(0.5f, borderWidth);
+    float halfPad = lw * 0.5f + 0.5f;
+    // Draw the shape stroke centered directly on pdfRectIn to match Canvas preview and Ink conversion 1:1.
+    float x = std::min(pdfRectIn.x0, pdfRectIn.x1);
+    float y = std::min(pdfRectIn.y0, pdfRectIn.y1);
+    float w = std::max(2.f, std::fabs(pdfRectIn.x1 - pdfRectIn.x0));
+    float h = std::max(2.f, std::fabs(pdfRectIn.y1 - pdfRectIn.y0));
+    fz_rect bbox = {
+        x - halfPad,
+        y - halfPad,
+        x + w + halfPad,
+        y + h + halfPad
+    };
+    setAnnotRect(ctx, doc, page, annot, bbox);
+    pdf_obj *rdArr = pdf_new_array(ctx, doc, 4);
+    for (int i = 0; i < 4; ++i) pdf_array_push_drop(ctx, rdArr, pdf_new_real(ctx, doc, halfPad));
+    pdf_dict_puts_drop(ctx, annot->obj, "RD", rdArr);
+
+    std::string ops;
+    ops += "q /GS0 gs 1 J 1 j ";
+    appendFloat(ops, lw); ops += " w ";
+    appendFloat(ops, strokeColor[0]); ops += " ";
+    appendFloat(ops, strokeColor[1]); ops += " ";
+    appendFloat(ops, strokeColor[2]); ops += " RG ";
+    if (hasFill) {
+        appendFloat(ops, fillColor[0]); ops += " ";
+        appendFloat(ops, fillColor[1]); ops += " ";
+        appendFloat(ops, fillColor[2]); ops += " rg ";
+    }
+    if (type == ANNOT_TYPE_SQUARE) {
+        appendFloat(ops, x); ops += " "; appendFloat(ops, y); ops += " ";
+        appendFloat(ops, w); ops += " "; appendFloat(ops, h); ops += " re ";
+        ops += hasFill ? "B\n" : "S\n";
+    } else {
+        // Exact 4-segment cubic Bezier ellipse
+        float cx = x + w * 0.5f;
+        float cy = y + h * 0.5f;
+        float rx = w * 0.5f;
+        float ry = h * 0.5f;
+        float ox = rx * KAPPA;
+        float oy = ry * KAPPA;
+        appendFloat(ops, cx + rx); ops += " "; appendFloat(ops, cy); ops += " m\n";
+        appendFloat(ops, cx + rx); ops += " "; appendFloat(ops, cy + oy); ops += " ";
+        appendFloat(ops, cx + ox); ops += " "; appendFloat(ops, cy + ry); ops += " ";
+        appendFloat(ops, cx); ops += " "; appendFloat(ops, cy + ry); ops += " c\n";
+        appendFloat(ops, cx - ox); ops += " "; appendFloat(ops, cy + ry); ops += " ";
+        appendFloat(ops, cx - rx); ops += " "; appendFloat(ops, cy + oy); ops += " ";
+        appendFloat(ops, cx - rx); ops += " "; appendFloat(ops, cy); ops += " c\n";
+        appendFloat(ops, cx - rx); ops += " "; appendFloat(ops, cy - oy); ops += " ";
+        appendFloat(ops, cx - ox); ops += " "; appendFloat(ops, cy - ry); ops += " ";
+        appendFloat(ops, cx); ops += " "; appendFloat(ops, cy - ry); ops += " c\n";
+        appendFloat(ops, cx + ox); ops += " "; appendFloat(ops, cy - ry); ops += " ";
+        appendFloat(ops, cx + rx); ops += " "; appendFloat(ops, cy - oy); ops += " ";
+        appendFloat(ops, cx + rx); ops += " "; appendFloat(ops, cy); ops += " c h ";
+        ops += hasFill ? "B\n" : "S\n";
+    }
+    ops += "Q\n";
+    fz_rect logicalPdfRect = {x, y, x + w, y + h};
+    std::vector<float> maskFlat = readEraseMaskFlat(ctx, annot->obj);
+    pdf_obj *smaskDict = maskFlat.empty() ? nullptr : buildEraseSoftMaskDict(ctx, doc, page, bbox, logicalPdfRect, maskFlat);
+    setApStream(
+        ctx, doc, annot, bbox, ops, std::clamp(alpha, 0.05f, 1.f),
+        nullptr, nullptr, smaskDict, smaskDict != nullptr
+    );
+}
+
+void buildLineAppearance(
+    fz_context *ctx,
+    pdf_document *doc,
+    pdf_page *page,
+    pdf_annot *annot,
+    fz_point p0,
+    fz_point p1,
+    bool isArrow,
+    const float color[3],
+    float alpha,
+    float borderWidth
+) {
+    float lw = std::max(0.5f, borderWidth);
+    float headLen = isArrow ? std::clamp(lw * 4.5f, 9.f, 26.f) : 0.f;
+    float pad = lw + headLen + 2.f;
+    fz_rect bbox = {
+        std::min(p0.x, p1.x) - pad,
+        std::min(p0.y, p1.y) - pad,
+        std::max(p0.x, p1.x) + pad,
+        std::max(p0.y, p1.y) + pad
+    };
+    setAnnotRect(ctx, doc, page, annot, bbox);
+
+    std::string ops;
+    ops += "q /GS0 gs 1 J 1 j ";
+    appendFloat(ops, lw); ops += " w ";
+    appendFloat(ops, color[0]); ops += " ";
+    appendFloat(ops, color[1]); ops += " ";
+    appendFloat(ops, color[2]); ops += " RG\n";
+    appendFloat(ops, p0.x); ops += " "; appendFloat(ops, p0.y); ops += " m ";
+    appendFloat(ops, p1.x); ops += " "; appendFloat(ops, p1.y); ops += " l S\n";
+
+    if (isArrow) {
+        float dx = p1.x - p0.x;
+        float dy = p1.y - p0.y;
+        float len = std::hypot(dx, dy);
+        if (len > 1.f) {
+            float angle = atan2f(dy, dx);
+            constexpr float spread = 0.488692f; // ~28 deg
+            float wx1 = p1.x - headLen * cosf(angle - spread);
+            float wy1 = p1.y - headLen * sinf(angle - spread);
+            float wx2 = p1.x - headLen * cosf(angle + spread);
+            float wy2 = p1.y - headLen * sinf(angle + spread);
+            appendFloat(ops, wx1); ops += " "; appendFloat(ops, wy1); ops += " m ";
+            appendFloat(ops, p1.x); ops += " "; appendFloat(ops, p1.y); ops += " l ";
+            appendFloat(ops, wx2); ops += " "; appendFloat(ops, wy2); ops += " l S\n";
+        }
+    }
+    ops += "Q\n";
+    setApStream(ctx, doc, annot, bbox, ops, std::clamp(alpha, 0.05f, 1.f), nullptr);
 }
 
 void buildStickyNoteAppearance(
@@ -353,13 +781,11 @@ void buildStickyNoteAppearance(
     appendFloat(ops, color[0]); ops += " ";
     appendFloat(ops, color[1]); ops += " ";
     appendFloat(ops, color[2]); ops += " rg 0.25 0.2 0.1 RG\n";
-    // Rounded note icon silhouette
     float r = w * 0.16f;
     appendFloat(ops, x + r); ops += " "; appendFloat(ops, y + h * 0.2f); ops += " m ";
     appendFloat(ops, x + w - r); ops += " "; appendFloat(ops, y + h * 0.2f); ops += " l ";
     appendFloat(ops, x + w - r); ops += " "; appendFloat(ops, y + h - r); ops += " l ";
     appendFloat(ops, x + r); ops += " "; appendFloat(ops, y + h - r); ops += " l h B\n";
-    // Little text lines
     appendFloat(ops, x + w * 0.28f); ops += " "; appendFloat(ops, y + h * 0.62f); ops += " m ";
     appendFloat(ops, x + w * 0.72f); ops += " "; appendFloat(ops, y + h * 0.62f); ops += " l S\n";
     appendFloat(ops, x + w * 0.28f); ops += " "; appendFloat(ops, y + h * 0.44f); ops += " m ";
@@ -368,7 +794,6 @@ void buildStickyNoteAppearance(
     setApStream(ctx, doc, annot, bbox, ops, alpha, nullptr);
 }
 
-// Loads entire file bytes for embedding into PDF /FontFile2.
 std::vector<uint8_t> readFileBytes(const std::string &path) {
     std::ifstream ifs(path, std::ios::binary | std::ios::ate);
     if (!ifs) return {};
@@ -380,13 +805,11 @@ std::vector<uint8_t> readFileBytes(const std::string &path) {
     return buf;
 }
 
-// Embeds IBM Plex Sans Arabic TTF as a standard /Type0 (/Identity-H) + /CIDFontType2 font
-// with accurate glyph widths and /ToUnicode CMap so Arabic FreeText renders properly in Xodo/Adobe/Kotoby.
 pdf_obj *buildEmbeddedUnicodeFont(
     fz_context *ctx,
     pdf_document *doc,
     const std::string &fontPath,
-    const std::map<uint16_t, std::pair<int, uint32_t>> &usedGlyphs // gid -> (width1000, logicalUnicode)
+    const std::map<uint16_t, std::pair<int, uint32_t>> &usedGlyphs
 ) {
     auto fontBytes = readFileBytes(fontPath);
     if (fontBytes.empty()) return nullptr;
@@ -406,7 +829,6 @@ pdf_obj *buildEmbeddedUnicodeFont(
         return nullptr;
     }
 
-    // FontDescriptor
     pdf_obj *fd = pdf_new_dict(ctx, doc, 8);
     pdf_dict_puts_drop(ctx, fd, "Type", pdf_new_name(ctx, doc, "FontDescriptor"));
     pdf_dict_puts_drop(ctx, fd, "FontName", pdf_new_name(ctx, doc, "IBMPlexSansArabic-Regular"));
@@ -426,7 +848,6 @@ pdf_obj *buildEmbeddedUnicodeFont(
     pdf_obj *fdRef = pdf_new_ref(ctx, doc, fd);
     pdf_drop_obj(ctx, fd);
 
-    // /W widths array: [ gid [width] ... ]
     pdf_obj *wArr = pdf_new_array(ctx, doc, static_cast<int>(usedGlyphs.size() * 2));
     for (const auto &entry : usedGlyphs) {
         pdf_array_push_drop(ctx, wArr, pdf_new_int(ctx, doc, entry.first));
@@ -435,13 +856,11 @@ pdf_obj *buildEmbeddedUnicodeFont(
         pdf_array_push_drop(ctx, wArr, single);
     }
 
-    // CIDSystemInfo
     pdf_obj *csi = pdf_new_dict(ctx, doc, 3);
     pdf_dict_puts_drop(ctx, csi, "Registry", pdf_new_string(ctx, doc, "Adobe", 5));
     pdf_dict_puts_drop(ctx, csi, "Ordering", pdf_new_string(ctx, doc, "Identity", 8));
     pdf_dict_puts_drop(ctx, csi, "Supplement", pdf_new_int(ctx, doc, 0));
 
-    // CIDFontType2
     pdf_obj *cidFont = pdf_new_dict(ctx, doc, 7);
     pdf_dict_puts_drop(ctx, cidFont, "Type", pdf_new_name(ctx, doc, "Font"));
     pdf_dict_puts_drop(ctx, cidFont, "Subtype", pdf_new_name(ctx, doc, "CIDFontType2"));
@@ -454,7 +873,6 @@ pdf_obj *buildEmbeddedUnicodeFont(
     pdf_obj *cidFontRef = pdf_new_ref(ctx, doc, cidFont);
     pdf_drop_obj(ctx, cidFont);
 
-    // ToUnicode CMap
     std::ostringstream cmap;
     cmap << "/CIDInit /ProcSet findresource begin\n"
          << "12 dict begin\n"
@@ -490,7 +908,6 @@ pdf_obj *buildEmbeddedUnicodeFont(
     pdf_update_stream(ctx, doc, toUniRef, cmapBuf, 0);
     fz_drop_buffer(ctx, cmapBuf);
 
-    // Type0 Font dict
     pdf_obj *type0 = pdf_new_dict(ctx, doc, 5);
     pdf_dict_puts_drop(ctx, type0, "Type", pdf_new_name(ctx, doc, "Font"));
     pdf_dict_puts_drop(ctx, type0, "Subtype", pdf_new_name(ctx, doc, "Type0"));
@@ -514,20 +931,28 @@ void buildFreeTextAppearance(
     const std::string &text,
     const std::string &fontPath,
     float fontSize,
-    const float color[3],
+    const float textColor[3],
+    bool hasFill,
+    const float fillColor[3],
+    bool hasBorder,
+    const float borderColor[3],
+    float borderWidth,
+    int quadding, // 0=Left, 1=Center, 2=Right
     float alpha
 ) {
     float sz = std::clamp(fontSize, 8.f, 72.f);
     fz_rect box = pdfRectIn;
-    float boxW = std::max(80.f, std::fabs(box.x1 - box.x0));
-    float pad = 4.f;
-    int maxChars = std::max(10, static_cast<int>((boxW - pad * 2.f) / (sz * 0.52f)));
+    if (box.x1 < box.x0) std::swap(box.x0, box.x1);
+    if (box.y1 < box.y0) std::swap(box.y0, box.y1);
+    float boxW = std::max(72.f, box.x1 - box.x0);
+    float pad = hasBorder ? std::max(5.f, borderWidth + 3.f) : 4.f;
+    int maxChars = std::max(8, static_cast<int>((boxW - pad * 2.f) / (sz * 0.52f)));
     auto lines = kotoby::wrapUtf8Text(text, maxChars);
     if (lines.empty()) lines.emplace_back("");
 
     float lineH = sz * 1.45f;
     float neededH = pad * 2.f + lines.size() * lineH;
-    float curH = std::fabs(box.y1 - box.y0);
+    float curH = box.y1 - box.y0;
     if (neededH > curH) {
         box.y0 = box.y1 - neededH;
     }
@@ -587,31 +1012,51 @@ void buildFreeTextAppearance(
         FT_Done_FreeType(ft);
 
         if (fontRef) {
-            pdf_dict_put_drop(ctx, annot->obj, PDF_NAME_Rect, pdf_new_rect(ctx, doc, &box));
-            annot->rect = box;
-            annot->pagerect = box;
-            fz_transform_rect(&annot->pagerect, &page->ctm);
+            setAnnotRect(ctx, doc, page, annot, box);
+            pdf_dict_puts_drop(ctx, annot->obj, "Q", pdf_new_int(ctx, doc, std::clamp(quadding, 0, 2)));
 
-            // Standard Default Appearance string for external editors (Xodo/Adobe).
             char daBuf[128];
-            snprintf(daBuf, sizeof(daBuf), "%.3f %.3f %.3f rg /Helv %.1f Tf", color[0], color[1], color[2], sz);
+            snprintf(daBuf, sizeof(daBuf), "%.3f %.3f %.3f rg /Helv %.1f Tf", textColor[0], textColor[1], textColor[2], sz);
             pdf_dict_put_drop(ctx, annot->obj, PDF_NAME_DA, pdf_new_string(ctx, doc, daBuf, static_cast<int>(strlen(daBuf))));
 
             std::string ops;
             ops += "q /GS0 gs\n";
-            // Subtle translucent paper-tint background so FreeText stays readable over any page
-            ops += "1 1 1 rg ";
-            appendFloat(ops, box.x0); ops += " "; appendFloat(ops, box.y0); ops += " ";
-            appendFloat(ops, box.x1 - box.x0); ops += " "; appendFloat(ops, box.y1 - box.y0); ops += " re f\n";
+            if (hasFill || hasBorder) {
+                float bw = hasBorder ? std::max(0.5f, borderWidth) : 0.f;
+                float inset = bw * 0.5f;
+                if (hasFill) {
+                    appendFloat(ops, fillColor[0]); ops += " ";
+                    appendFloat(ops, fillColor[1]); ops += " ";
+                    appendFloat(ops, fillColor[2]); ops += " rg ";
+                }
+                if (hasBorder) {
+                    appendFloat(ops, bw); ops += " w ";
+                    appendFloat(ops, borderColor[0]); ops += " ";
+                    appendFloat(ops, borderColor[1]); ops += " ";
+                    appendFloat(ops, borderColor[2]); ops += " RG ";
+                }
+                appendFloat(ops, box.x0 + inset); ops += " ";
+                appendFloat(ops, box.y0 + inset); ops += " ";
+                appendFloat(ops, std::max(2.f, (box.x1 - box.x0) - bw)); ops += " ";
+                appendFloat(ops, std::max(2.f, (box.y1 - box.y0) - bw)); ops += " re ";
+                if (hasFill && hasBorder) ops += "B\n";
+                else if (hasFill) ops += "f\n";
+                else ops += "S\n";
+            }
 
             ops += "BT ";
-            appendFloat(ops, color[0]); ops += " ";
-            appendFloat(ops, color[1]); ops += " ";
-            appendFloat(ops, color[2]); ops += " rg /F0 ";
+            appendFloat(ops, textColor[0]); ops += " ";
+            appendFloat(ops, textColor[1]); ops += " ";
+            appendFloat(ops, textColor[2]); ops += " rg /F0 ";
             appendFloat(ops, sz); ops += " Tf\n";
             float curY = box.y1 - pad - sz * 0.92f;
             for (const auto &ld : lineData) {
-                float tx = ld.isRtl ? std::max(box.x0 + pad, box.x1 - pad - ld.widthPt) : (box.x0 + pad);
+                float tx = box.x0 + pad;
+                if (quadding == 2) {
+                    tx = std::max(box.x0 + pad, box.x1 - pad - ld.widthPt);
+                } else if (quadding == 1) {
+                    tx = std::max(box.x0 + pad, box.x0 + (boxW - ld.widthPt) * 0.5f);
+                }
                 ops += "1 0 0 1 ";
                 appendFloat(ops, tx); ops += " ";
                 appendFloat(ops, curY); ops += " Tm <";
@@ -624,7 +1069,7 @@ void buildFreeTextAppearance(
                 curY -= lineH;
             }
             ops += "ET Q\n";
-            setApStream(ctx, doc, annot, box, ops, alpha, nullptr, fontRef);
+            setApStream(ctx, doc, annot, box, ops, std::clamp(alpha, 0.05f, 1.f), nullptr, fontRef);
             pdf_drop_obj(ctx, fontRef);
             return;
         }
@@ -633,9 +1078,8 @@ void buildFreeTextAppearance(
         if (ft) FT_Done_FreeType(ft);
     }
 
-    // Fallback: simple Helvetica appearance if embedded font unavailable.
     fz_point pos = pageToPdf(page, {box.x0, box.y0});
-    float c[3] = {color[0], color[1], color[2]};
+    float c[3] = {textColor[0], textColor[1], textColor[2]};
     pdf_set_free_text_details(ctx, doc, annot, &pos, const_cast<char *>(text.c_str()), const_cast<char *>("Helvetica"), sz, c);
 }
 
@@ -653,36 +1097,38 @@ void serializeAnnot(fz_context *ctx, pdf_document *doc, pdf_page *page, int page
     if (type == 0) return;
     if (type == ANNOT_TYPE_INK && annotIsHighlighterBlend(ctx, a)) {
         type = ANNOT_TYPE_INK_HIGHLIGHT;
+    } else if (type == ANNOT_TYPE_LINE && lineHasArrowEnding(ctx, a->obj)) {
+        type = ANNOT_TYPE_ARROW;
     }
 
     fz_rect bounds = fz_empty_rect;
     fz_bound_page(ctx, reinterpret_cast<fz_page *>(page), &bounds);
 
     int objNum = a->obj ? pdf_to_num(ctx, a->obj) : -1;
-    fz_point p0 = pageToNorm(bounds, {a->pagerect.x0, a->pagerect.y0});
-    fz_point p1 = pageToNorm(bounds, {a->pagerect.x1, a->pagerect.y1});
+    fz_rect logicalPageRect = a->pagerect;
+    if (type == ANNOT_TYPE_SQUARE || type == ANNOT_TYPE_CIRCLE) {
+        fz_rect logicalPdfRect = insetShapeRectByRD(ctx, a->obj, a->rect);
+        logicalPageRect = logicalPdfRect;
+        fz_transform_rect(&logicalPageRect, &page->ctm);
+    }
+    fz_point p0 = pageToNorm(bounds, {logicalPageRect.x0, logicalPageRect.y0});
+    fz_point p1 = pageToNorm(bounds, {logicalPageRect.x1, logicalPageRect.y1});
     float rL = std::min(p0.x, p1.x);
     float rT = std::min(p0.y, p1.y);
     float rR = std::max(p0.x, p1.x);
     float rB = std::max(p0.y, p1.y);
 
     float color[3] = {1.f, 0.85f, 0.2f};
-    pdf_obj *cObj = pdf_dict_get(ctx, a->obj, PDF_NAME_C);
-    if (cObj && pdf_array_len(ctx, cObj) >= 3) {
-        for (int i = 0; i < 3; ++i) color[i] = pdf_to_real(ctx, pdf_array_get(ctx, cObj, i));
+    if (!readRgbArray(ctx, pdf_dict_get(ctx, a->obj, PDF_NAME_C), color)) {
+        color[0] = 1.f; color[1] = 0.85f; color[2] = 0.2f;
     }
 
     float opacity = 1.f;
     pdf_obj *caObj = pdf_dict_get(ctx, a->obj, PDF_NAME_CA);
-    if (caObj) opacity = pdf_to_real(ctx, caObj);
-    else if (type == ANNOT_TYPE_HIGHLIGHT) opacity = 0.45f;
+    if (caObj) opacity = std::clamp(pdf_to_real(ctx, caObj), 0.05f, 1.f);
+    if (type == ANNOT_TYPE_HIGHLIGHT || type == ANNOT_TYPE_INK_HIGHLIGHT) opacity = 1.f;
 
-    float borderWidth = 2.f;
-    pdf_obj *bsObj = pdf_dict_get(ctx, a->obj, PDF_NAME_BS);
-    if (bsObj) {
-        pdf_obj *wObj = pdf_dict_get(ctx, bsObj, PDF_NAME_W);
-        if (wObj) borderWidth = pdf_to_real(ctx, wObj);
-    }
+    float borderWidth = readBorderWidth(ctx, a->obj, 2.f);
 
     float fontSize = 14.f;
     pdf_obj *daObj = pdf_dict_get(ctx, a->obj, PDF_NAME_DA);
@@ -699,13 +1145,24 @@ void serializeAnnot(fz_context *ctx, pdf_document *doc, pdf_page *page, int page
                 if (parsed >= 6.f && parsed <= 96.f) fontSize = parsed;
             }
         }
+        // For FreeText, extract text color from /DA when present
+        if (type == ANNOT_TYPE_FREETEXT) {
+            size_t rgPos = da.find(" rg");
+            if (rgPos != std::string::npos) {
+                float rr = 0.f, gg = 0.f, bb = 0.f;
+                if (sscanf(da.c_str(), "%f %f %f rg", &rr, &gg, &bb) == 3) {
+                    color[0] = std::clamp(rr, 0.f, 1.f);
+                    color[1] = std::clamp(gg, 0.f, 1.f);
+                    color[2] = std::clamp(bb, 0.f, 1.f);
+                }
+            }
+        }
     }
 
     std::string contents = readPdfUtf8String(ctx, doc, pdf_dict_get(ctx, a->obj, PDF_NAME_Contents));
     std::string author = readPdfUtf8String(ctx, doc, pdf_dict_gets(ctx, a->obj, "T"));
     std::string modDate = readPdfUtf8String(ctx, doc, pdf_dict_gets(ctx, a->obj, "M"));
 
-    // QuadPoints -> normalized rects [l, t, r, b] per quad
     std::vector<float> quadNorm;
     pdf_obj *qpObj = pdf_dict_get(ctx, a->obj, PDF_NAME_QuadPoints);
     if (qpObj) {
@@ -726,7 +1183,6 @@ void serializeAnnot(fz_context *ctx, pdf_document *doc, pdf_page *page, int page
         }
     }
 
-    // InkList -> serialized strokes count + (pointCount, x0, y0, ...)
     std::vector<float> inkFlat;
     pdf_obj *inkObj = pdf_dict_get(ctx, a->obj, PDF_NAME_InkList);
     if (inkObj && pdf_is_array(ctx, inkObj)) {
@@ -748,6 +1204,53 @@ void serializeAnnot(fz_context *ctx, pdf_document *doc, pdf_page *page, int page
         }
     }
 
+    float fillColor[3] = {1.f, 1.f, 1.f};
+    bool hasFill = false;
+    if (type == ANNOT_TYPE_FREETEXT) {
+        hasFill = readRgbArray(ctx, pdf_dict_get(ctx, a->obj, PDF_NAME_C), fillColor) ||
+                  readRgbArray(ctx, pdf_dict_gets(ctx, a->obj, "IC"), fillColor);
+    } else {
+        hasFill = readRgbArray(ctx, pdf_dict_gets(ctx, a->obj, "IC"), fillColor);
+    }
+
+    float borderColor[3] = {0.f, 0.f, 0.f};
+    bool hasBorderColor = (type == ANNOT_TYPE_FREETEXT) && readFreeTextBorderColor(ctx, a->obj, borderColor);
+
+    int alignment = 2;
+    pdf_obj *qObj = pdf_dict_gets(ctx, a->obj, "Q");
+    if (qObj) alignment = std::clamp(pdf_to_int(ctx, qObj), 0, 2);
+
+    float linePts[4] = {0.f, 0.f, 0.f, 0.f};
+    bool hasLinePts = false;
+    if (type == ANNOT_TYPE_LINE || type == ANNOT_TYPE_ARROW) {
+        pdf_obj *lObj = pdf_dict_gets(ctx, a->obj, "L");
+        if (lObj && pdf_is_array(ctx, lObj) && pdf_array_len(ctx, lObj) >= 4) {
+            fz_point s0 = pageToNorm(bounds, pdfToPage(page, {pdf_to_real(ctx, pdf_array_get(ctx, lObj, 0)), pdf_to_real(ctx, pdf_array_get(ctx, lObj, 1))}));
+            fz_point s1 = pageToNorm(bounds, pdfToPage(page, {pdf_to_real(ctx, pdf_array_get(ctx, lObj, 2)), pdf_to_real(ctx, pdf_array_get(ctx, lObj, 3))}));
+            linePts[0] = s0.x; linePts[1] = s0.y;
+            linePts[2] = s1.x; linePts[3] = s1.y;
+            hasLinePts = true;
+        }
+    }
+
+    int inReplyTo = -1;
+    pdf_obj *irtObj = pdf_dict_gets(ctx, a->obj, "IRT");
+    if (irtObj) {
+        int num = pdf_to_num(ctx, irtObj);
+        if (num > 0) inReplyTo = num;
+    }
+    std::string replyType;
+    pdf_obj *rtObj = pdf_dict_gets(ctx, a->obj, "RT");
+    if (rtObj && pdf_is_name(ctx, rtObj)) {
+        const char *rtName = pdf_to_name(ctx, rtObj);
+        if (rtName) replyType = rtName;
+    }
+
+    std::vector<float> eraseMaskFlat;
+    if (type == ANNOT_TYPE_SQUARE || type == ANNOT_TYPE_CIRCLE) {
+        eraseMaskFlat = readEraseMaskFlat(ctx, a->obj);
+    }
+
     response.addInt(static_cast<uint32_t>(objNum));
     response.addInt(static_cast<uint32_t>(pageIndex));
     response.addInt(static_cast<uint32_t>(type));
@@ -761,12 +1264,61 @@ void serializeAnnot(fz_context *ctx, pdf_document *doc, pdf_page *page, int page
     response.addIpcString(author.c_str(), true);
     response.addIpcString(modDate.c_str(), true);
     response.addInt(static_cast<uint32_t>(quadNorm.size()));
-    if (!quadNorm.empty()) {
-        response.addFloatArray(static_cast<int>(quadNorm.size()), quadNorm.data(), true);
-    }
+    if (!quadNorm.empty()) response.addFloatArray(static_cast<int>(quadNorm.size()), quadNorm.data(), true);
     response.addInt(static_cast<uint32_t>(inkFlat.size()));
-    if (!inkFlat.empty()) {
-        response.addFloatArray(static_cast<int>(inkFlat.size()), inkFlat.data(), true);
+    if (!inkFlat.empty()) response.addFloatArray(static_cast<int>(inkFlat.size()), inkFlat.data(), true);
+    // Extended properties
+    response.addInt(hasFill ? 1u : 0u);
+    if (hasFill) response.addFloatArray(3, fillColor, true);
+    response.addInt(hasBorderColor ? 1u : 0u);
+    if (hasBorderColor) response.addFloatArray(3, borderColor, true);
+    response.addInt(static_cast<uint32_t>(alignment));
+    response.addInt(hasLinePts ? 1u : 0u);
+    if (hasLinePts) response.addFloatArray(4, linePts, true);
+    response.addInt(static_cast<uint32_t>(inReplyTo));
+    response.addIpcString(replyType.c_str(), true);
+    response.addInt(static_cast<uint32_t>(eraseMaskFlat.size()));
+    if (!eraseMaskFlat.empty()) response.addFloatArray(static_cast<int>(eraseMaskFlat.size()), eraseMaskFlat.data(), true);
+}
+
+void writeInkListFromFlat(
+    fz_context *ctx,
+    pdf_document *doc,
+    pdf_page *page,
+    pdf_annot *annot,
+    const fz_rect &bounds,
+    const float *inkArr,
+    uint32_t inkFloatCount,
+    const float color[3],
+    float borderWidth,
+    std::vector<std::vector<fz_point>> &outPdfPaths
+) {
+    std::vector<fz_point> flatPagePts;
+    std::vector<int> counts;
+    outPdfPaths.clear();
+    if (inkArr && inkFloatCount >= 1) {
+        uint32_t idx = 0;
+        int sCount = static_cast<int>(inkArr[idx++]);
+        for (int s = 0; s < sCount && idx < inkFloatCount; ++s) {
+            int ptCount = static_cast<int>(inkArr[idx++]);
+            std::vector<fz_point> strokePdf;
+            int pushed = 0;
+            for (int p = 0; p < ptCount && idx + 1 < inkFloatCount; ++p) {
+                float nx = inkArr[idx++];
+                float ny = inkArr[idx++];
+                fz_point pp = normToPage(bounds, nx, ny);
+                flatPagePts.push_back(pp);
+                strokePdf.push_back(pageToPdf(page, pp));
+                pushed++;
+            }
+            if (pushed > 0) {
+                counts.push_back(pushed);
+                outPdfPaths.push_back(std::move(strokePdf));
+            }
+        }
+    }
+    if (!counts.empty()) {
+        pdf_set_ink_annot_list(ctx, doc, annot, flatPagePts.data(), counts.data(), static_cast<int>(counts.size()), const_cast<float *>(color), std::max(0.5f, borderWidth));
     }
 }
 
@@ -794,6 +1346,91 @@ void MuPdfBridge::processSetAnnotFont(CmdRequest &request, CmdResponse &response
     }
     annotationFontPath = reinterpret_cast<const char *>(fontPathPtr);
     response.addInt(1);
+}
+
+void MuPdfBridge::processRenderClean(CmdRequest &request, CmdResponse &response) {
+    response.cmd = CMD_RES_PDF_RENDER_CLEAN;
+    if (!document || !pages) {
+        response.result = RES_ILLEGAL_STATE;
+        return;
+    }
+    pdf_document *pdf = pdf_specifics(ctx, document);
+    if (!pdf) {
+        response.result = RES_BAD_REQ_DATA;
+        return;
+    }
+    uint32_t pageIdx = 0, hiddenObjNum = 0, w = 0, h = 0;
+    float *matrix = nullptr;
+    CmdDataIterator iter(request.first);
+    iter.getInt(&pageIdx)
+        .getInt(&hiddenObjNum)
+        .getInt(&w)
+        .getInt(&h)
+        .getFloatArray(&matrix, RENDER_MATRIX_SIZE);
+    if (!iter.isValid() || pageIdx >= pageCount || w == 0 || h == 0) {
+        response.result = RES_BAD_REQ_DATA;
+        return;
+    }
+
+    fz_matrix ctm = fz_identity;
+    ctm.a = matrix[0]; ctm.b = matrix[1]; ctm.c = matrix[2];
+    ctm.d = matrix[3]; ctm.e = matrix[4]; ctm.f = matrix[5];
+
+    ctx->erapdf_slowcmyk = HARDCONFIG_MUPDF_SLOW_CMYK;
+    ctx->flag_interpolate_images = 1;
+    ctx->erapdf_nightmode = config_invert_images;
+    eraConfig.applyToCtx(ctx);
+
+    pdf_annot *target = nullptr;
+    pdf_obj *oldFlagsObj = nullptr;
+    bool hadFlags = false;
+    bool modifiedFlag = false;
+
+    fz_try(ctx) {
+        pdf_page *page = reinterpret_cast<pdf_page *>(getPage(pageIdx, false));
+        if (page) {
+            target = findAnnotByObjNum(ctx, page, static_cast<int>(hiddenObjNum));
+            if (target && target->obj) {
+                pdf_obj *existing = pdf_dict_gets(ctx, target->obj, "F");
+                int curFlags = existing ? pdf_to_int(ctx, existing) : 0;
+                hadFlags = (existing != nullptr);
+                if (existing) oldFlagsObj = pdf_keep_obj(ctx, existing);
+                pdf_dict_puts_drop(ctx, target->obj, "F", pdf_new_int(ctx, pdf, curFlags | F_Hidden));
+                modifiedFlag = true;
+                invalidatePageCache(pageIdx);
+            }
+        }
+    } fz_catch(ctx) {
+        modifiedFlag = false;
+    }
+
+    auto pixelsHolder = new CmdData();
+    int size = static_cast<int>(w) * static_cast<int>(h) * 4;
+    auto pixels = pixelsHolder->newByteArray(size);
+    bool ok = renderPage(pageIdx, static_cast<int>(w), static_cast<int>(h), pixels, &ctm);
+
+    if (modifiedFlag) {
+        fz_try(ctx) {
+            pdf_page *page = reinterpret_cast<pdf_page *>(getPage(pageIdx, false));
+            pdf_annot *restore = page ? findAnnotByObjNum(ctx, page, static_cast<int>(hiddenObjNum)) : nullptr;
+            if (restore && restore->obj) {
+                if (hadFlags && oldFlagsObj) {
+                    pdf_dict_puts_drop(ctx, restore->obj, "F", pdf_keep_obj(ctx, oldFlagsObj));
+                } else {
+                    pdf_dict_dels(ctx, restore->obj, "F");
+                }
+            }
+            invalidatePageCache(pageIdx);
+        } fz_catch(ctx) {}
+    }
+    if (oldFlagsObj) pdf_drop_obj(ctx, oldFlagsObj);
+
+    if (ok) {
+        response.addData(pixelsHolder);
+    } else {
+        response.result = RES_INTERNAL_ERROR;
+        delete pixelsHolder;
+    }
 }
 
 void MuPdfBridge::processPdfMeta(CmdRequest &request, CmdResponse &response) {
@@ -891,8 +1528,10 @@ void MuPdfBridge::processAddAnnot(CmdRequest &request, CmdResponse &response) {
         return;
     }
 
-    uint32_t pageIdx = 0, type = 0, quadFloatCount = 0, inkFloatCount = 0;
-    float *rectArr = nullptr, *colorArr = nullptr, opacity = 0.5f, borderWidth = 2.f, fontSize = 14.f;
+    uint32_t pageIdx = 0, type = 0, quadFloatCount = 0, inkFloatCount = 0, eraseMaskFloatCount = 0;
+    uint32_t hasFill = 0, hasBorderColor = 0, alignment = 2, hasLinePts = 0, rawIrt = 0xFFFFFFFFu;
+    float *rectArr = nullptr, *colorArr = nullptr, *fillArr = nullptr, *borderColArr = nullptr, *lineArr = nullptr, *eraseMaskArr = nullptr;
+    float opacity = 1.f, borderWidth = 2.f, fontSize = 14.f;
     uint8_t *contentsPtr = nullptr, *authorPtr = nullptr;
 
     CmdDataIterator iter(request.first);
@@ -908,14 +1547,20 @@ void MuPdfBridge::processAddAnnot(CmdRequest &request, CmdResponse &response) {
         .getInt(&quadFloatCount);
 
     float *quadArr = nullptr;
-    if (quadFloatCount > 0) {
-        iter.getFloatArray(&quadArr, static_cast<int>(quadFloatCount));
-    }
+    if (quadFloatCount > 0) iter.getFloatArray(&quadArr, static_cast<int>(quadFloatCount));
     iter.getInt(&inkFloatCount);
     float *inkArr = nullptr;
-    if (inkFloatCount > 0) {
-        iter.getFloatArray(&inkArr, static_cast<int>(inkFloatCount));
-    }
+    if (inkFloatCount > 0) iter.getFloatArray(&inkArr, static_cast<int>(inkFloatCount));
+    iter.getInt(&hasFill);
+    if (hasFill) iter.getFloatArray(&fillArr, 3);
+    iter.getInt(&hasBorderColor);
+    if (hasBorderColor) iter.getFloatArray(&borderColArr, 3);
+    iter.getInt(&alignment);
+    iter.getInt(&hasLinePts);
+    if (hasLinePts) iter.getFloatArray(&lineArr, 4);
+    iter.getInt(&rawIrt);
+    iter.getInt(&eraseMaskFloatCount);
+    if (eraseMaskFloatCount > 0) iter.getFloatArray(&eraseMaskArr, static_cast<int>(eraseMaskFloatCount));
 
     fz_annot_type fzType = FZ_ANNOT_TEXT;
     if (!iter.isValid() || pageIdx >= pageCount || !toFzAnnotType(static_cast<int>(type), &fzType)) {
@@ -926,6 +1571,9 @@ void MuPdfBridge::processAddAnnot(CmdRequest &request, CmdResponse &response) {
     std::string contents = contentsPtr ? reinterpret_cast<const char *>(contentsPtr) : "";
     std::string author = authorPtr ? reinterpret_cast<const char *>(authorPtr) : "Kotoby";
     float color[3] = {colorArr[0], colorArr[1], colorArr[2]};
+    float fillColor[3] = {hasFill && fillArr ? fillArr[0] : 1.f, hasFill && fillArr ? fillArr[1] : 1.f, hasFill && fillArr ? fillArr[2] : 1.f};
+    float borderColor[3] = {hasBorderColor && borderColArr ? borderColArr[0] : 0.f, hasBorderColor && borderColArr ? borderColArr[1] : 0.f, hasBorderColor && borderColArr ? borderColArr[2] : 0.f};
+    int inReplyTo = (rawIrt == 0xFFFFFFFFu) ? -1 : static_cast<int>(rawIrt);
 
     fz_try(ctx) {
         pdf_page *page = reinterpret_cast<pdf_page *>(getPage(pageIdx, false));
@@ -936,17 +1584,44 @@ void MuPdfBridge::processAddAnnot(CmdRequest &request, CmdResponse &response) {
         pdf_annot *annot = pdf_create_annot(ctx, pdf, page, fzType);
         if (!annot) fz_throw(ctx, FZ_ERROR_GENERIC, "pdf_create_annot failed");
 
-        setAnnotColor(ctx, pdf, annot->obj, color);
-        float effectiveOpacity = (type == ANNOT_TYPE_INK_HIGHLIGHT || type == ANNOT_TYPE_HIGHLIGHT) ? 1.f : std::clamp(opacity, 0.05f, 1.f);
+        float effectiveOpacity = (type == ANNOT_TYPE_HIGHLIGHT || type == ANNOT_TYPE_INK_HIGHLIGHT)
+            ? 1.f
+            : std::clamp(opacity, 0.05f, 1.f);
         pdf_dict_put_drop(ctx, annot->obj, PDF_NAME_CA, pdf_new_real(ctx, pdf, effectiveOpacity));
         putPdfUtf8String(ctx, pdf, annot->obj, "T", author);
         std::string date = nowPdfDate();
         pdf_dict_puts_drop(ctx, annot->obj, "M", pdf_new_string(ctx, pdf, date.c_str(), static_cast<int>(date.size())));
-        if (!contents.empty()) {
-            putPdfUtf8String(ctx, pdf, annot->obj, "Contents", contents);
+        if (!contents.empty()) putPdfUtf8String(ctx, pdf, annot->obj, "Contents", contents);
+
+        if (inReplyTo > 0) {
+            pdf_annot *parent = findAnnotByObjNum(ctx, page, inReplyTo);
+            if (parent && parent->obj) {
+                pdf_dict_puts_drop(ctx, annot->obj, "IRT", pdf_keep_obj(ctx, parent->obj));
+                pdf_dict_puts_drop(ctx, annot->obj, "RT", pdf_new_name(ctx, pdf, "Reply"));
+                // Replies are hidden from visual clutter on the PDF page itself.
+                pdf_dict_puts_drop(ctx, annot->obj, "F", pdf_new_int(ctx, pdf, F_Hidden | F_NoView));
+            }
         }
 
-        if (type == ANNOT_TYPE_HIGHLIGHT || type == ANNOT_TYPE_UNDERLINE || type == ANNOT_TYPE_STRIKEOUT) {
+        if (type == ANNOT_TYPE_FREETEXT) {
+            if (hasFill) setRgbArray(ctx, pdf, annot->obj, "C", fillColor);
+            else pdf_dict_del(ctx, annot->obj, PDF_NAME_C);
+            setFreeTextBorderColor(ctx, pdf, annot->obj, hasBorderColor != 0, borderColor);
+            setBorderWidth(ctx, pdf, annot->obj, hasBorderColor ? std::max(0.5f, borderWidth) : 0.f);
+            fz_point pt0 = pageToPdf(page, normToPage(bounds, rectArr[0], rectArr[1]));
+            fz_point pt1 = pageToPdf(page, normToPage(bounds, rectArr[2], rectArr[3]));
+            fz_rect pdfRect = {
+                std::min(pt0.x, pt1.x), std::min(pt0.y, pt1.y),
+                std::max(pt0.x, pt1.x), std::max(pt0.y, pt1.y)
+            };
+            buildFreeTextAppearance(
+                ctx, pdf, page, annot, pdfRect, contents, annotationFontPath, fontSize,
+                color, hasFill != 0, fillColor, hasBorderColor != 0, borderColor,
+                borderWidth, static_cast<int>(alignment), effectiveOpacity
+            );
+        } else if (type == ANNOT_TYPE_HIGHLIGHT || type == ANNOT_TYPE_UNDERLINE ||
+                   type == ANNOT_TYPE_STRIKEOUT || type == ANNOT_TYPE_SQUIGGLY) {
+            setRgbArray(ctx, pdf, annot->obj, "C", color);
             std::vector<fz_point> pageQuadPts;
             std::vector<fz_point> pdfQuadPts;
             if (quadArr && quadFloatCount >= 4) {
@@ -973,51 +1648,50 @@ void MuPdfBridge::processAddAnnot(CmdRequest &request, CmdResponse &response) {
                 pdfQuadPts = {pageToPdf(page, tl), pageToPdf(page, tr), pageToPdf(page, bl), pageToPdf(page, br)};
             }
             pdf_set_markup_annot_quadpoints(ctx, pdf, annot, pageQuadPts.data(), static_cast<int>(pageQuadPts.size()));
-            buildMarkupAppearance(ctx, pdf, page, annot, static_cast<int>(type), pdfQuadPts, color, std::clamp(opacity, 0.05f, 1.f));
+            buildMarkupAppearance(ctx, pdf, page, annot, static_cast<int>(type), pdfQuadPts, color, effectiveOpacity);
         } else if (type == ANNOT_TYPE_TEXT) {
+            setRgbArray(ctx, pdf, annot->obj, "C", color);
             fz_point pt = normToPage(bounds, rectArr[0], rectArr[1]);
             pdf_set_text_annot_position(ctx, pdf, annot, pt);
             pdf_dict_puts_drop(ctx, annot->obj, "Name", pdf_new_name(ctx, pdf, "Note"));
-            buildStickyNoteAppearance(ctx, pdf, annot, color, std::clamp(opacity, 0.1f, 1.f));
+            if (inReplyTo <= 0) {
+                buildStickyNoteAppearance(ctx, pdf, annot, color, effectiveOpacity);
+            }
         } else if (type == ANNOT_TYPE_INK || type == ANNOT_TYPE_INK_HIGHLIGHT) {
             bool isInkHighlight = (type == ANNOT_TYPE_INK_HIGHLIGHT);
-            std::vector<fz_point> flatPagePts;
-            std::vector<int> counts;
+            setRgbArray(ctx, pdf, annot->obj, "C", color);
+            setBorderWidth(ctx, pdf, annot->obj, std::max(0.5f, borderWidth));
             std::vector<std::vector<fz_point>> pdfPaths;
-            if (inkArr && inkFloatCount >= 1) {
-                uint32_t idx = 0;
-                int sCount = static_cast<int>(inkArr[idx++]);
-                for (int s = 0; s < sCount && idx < inkFloatCount; ++s) {
-                    int ptCount = static_cast<int>(inkArr[idx++]);
-                    std::vector<fz_point> strokePdf;
-                    int pushed = 0;
-                    for (int p = 0; p < ptCount && idx + 1 < inkFloatCount; ++p) {
-                        float nx = inkArr[idx++];
-                        float ny = inkArr[idx++];
-                        fz_point pp = normToPage(bounds, nx, ny);
-                        flatPagePts.push_back(pp);
-                        strokePdf.push_back(pageToPdf(page, pp));
-                        pushed++;
-                    }
-                    if (pushed > 0) {
-                        counts.push_back(pushed);
-                        pdfPaths.push_back(std::move(strokePdf));
-                    }
-                }
+            writeInkListFromFlat(ctx, pdf, page, annot, bounds, inkArr, inkFloatCount, color, borderWidth, pdfPaths);
+            if (!pdfPaths.empty()) {
+                buildInkAppearance(ctx, pdf, page, annot, pdfPaths, color, isInkHighlight ? 1.f : effectiveOpacity, std::max(0.5f, borderWidth), isInkHighlight);
             }
-            if (!counts.empty()) {
-                float inkAlpha = isInkHighlight ? 1.f : std::clamp(opacity, 0.1f, 1.f);
-                pdf_set_ink_annot_list(ctx, pdf, annot, flatPagePts.data(), counts.data(), static_cast<int>(counts.size()), color, std::max(0.5f, borderWidth));
-                buildInkAppearance(ctx, pdf, page, annot, pdfPaths, color, inkAlpha, std::max(0.5f, borderWidth), isInkHighlight);
+        } else if (type == ANNOT_TYPE_SQUARE || type == ANNOT_TYPE_CIRCLE) {
+            setRgbArray(ctx, pdf, annot->obj, "C", color);
+            if (hasFill) setRgbArray(ctx, pdf, annot->obj, "IC", fillColor);
+            setBorderWidth(ctx, pdf, annot->obj, std::max(0.5f, borderWidth));
+            if (eraseMaskFloatCount > 0 && eraseMaskArr) {
+                writeEraseMaskFlat(ctx, pdf, annot->obj, eraseMaskArr, eraseMaskFloatCount);
             }
-        } else if (type == ANNOT_TYPE_FREETEXT) {
             fz_point pt0 = pageToPdf(page, normToPage(bounds, rectArr[0], rectArr[1]));
             fz_point pt1 = pageToPdf(page, normToPage(bounds, rectArr[2], rectArr[3]));
             fz_rect pdfRect = {
                 std::min(pt0.x, pt1.x), std::min(pt0.y, pt1.y),
                 std::max(pt0.x, pt1.x), std::max(pt0.y, pt1.y)
             };
-            buildFreeTextAppearance(ctx, pdf, page, annot, pdfRect, contents, annotationFontPath, fontSize, color, std::clamp(opacity, 0.1f, 1.f));
+            buildShapeAppearance(ctx, pdf, page, annot, static_cast<int>(type), pdfRect, color, hasFill != 0, fillColor, effectiveOpacity, borderWidth);
+        } else if (type == ANNOT_TYPE_LINE || type == ANNOT_TYPE_ARROW) {
+            bool isArrow = (type == ANNOT_TYPE_ARROW);
+            setRgbArray(ctx, pdf, annot->obj, "C", color);
+            setBorderWidth(ctx, pdf, annot->obj, std::max(0.5f, borderWidth));
+            fz_point p0 = hasLinePts && lineArr
+                ? pageToPdf(page, normToPage(bounds, lineArr[0], lineArr[1]))
+                : pageToPdf(page, normToPage(bounds, rectArr[0], rectArr[1]));
+            fz_point p1 = hasLinePts && lineArr
+                ? pageToPdf(page, normToPage(bounds, lineArr[2], lineArr[3]))
+                : pageToPdf(page, normToPage(bounds, rectArr[2], rectArr[3]));
+            setLineEndpointsPdf(ctx, pdf, annot->obj, p0, p1, isArrow);
+            buildLineAppearance(ctx, pdf, page, annot, p0, p1, isArrow, color, effectiveOpacity, borderWidth);
         }
 
         pdf->dirty = 1;
@@ -1042,8 +1716,10 @@ void MuPdfBridge::processUpdateAnnot(CmdRequest &request, CmdResponse &response)
         return;
     }
 
-    uint32_t pageIdx = 0, objNum = 0;
-    float *colorArr = nullptr, opacity = 0.5f, fontSize = 14.f;
+    uint32_t pageIdx = 0, objNum = 0, hasFill = 0, hasBorderColor = 0, alignment = 2, hasRect = 0, hasLinePts = 0, inkFloatCount = 0, quadFloatCount = 0;
+    uint32_t eraseMaskMode = 0xFFFFFFFFu; // -1 = keep existing, 0 = clear, >0 = replace
+    float *colorArr = nullptr, *fillArr = nullptr, *borderColArr = nullptr, *rectArr = nullptr, *lineArr = nullptr, *inkArr = nullptr, *quadArr = nullptr, *eraseMaskArr = nullptr;
+    float opacity = 1.f, borderWidth = 2.f, fontSize = 14.f;
     uint8_t *contentsPtr = nullptr;
 
     CmdDataIterator iter(request.first);
@@ -1051,8 +1727,27 @@ void MuPdfBridge::processUpdateAnnot(CmdRequest &request, CmdResponse &response)
         .getInt(&objNum)
         .getFloatArray(&colorArr, 3)
         .getFloat(&opacity)
+        .getFloat(&borderWidth)
         .getFloat(&fontSize)
-        .optionalByteArray(&contentsPtr, nullptr);
+        .optionalByteArray(&contentsPtr, nullptr)
+        .getInt(&hasFill);
+    if (hasFill) iter.getFloatArray(&fillArr, 3);
+    iter.getInt(&hasBorderColor);
+    if (hasBorderColor) iter.getFloatArray(&borderColArr, 3);
+    iter.getInt(&alignment);
+    iter.getInt(&hasRect);
+    if (hasRect) iter.getFloatArray(&rectArr, 4);
+    iter.getInt(&hasLinePts);
+    if (hasLinePts) iter.getFloatArray(&lineArr, 4);
+    iter.getInt(&inkFloatCount);
+    if (inkFloatCount > 0) iter.getFloatArray(&inkArr, static_cast<int>(inkFloatCount));
+    iter.getInt(&quadFloatCount);
+    if (quadFloatCount > 0) iter.getFloatArray(&quadArr, static_cast<int>(quadFloatCount));
+    iter.getInt(&eraseMaskMode);
+    if (eraseMaskMode != 0xFFFFFFFFu && eraseMaskMode > 0) {
+        iter.getFloatArray(&eraseMaskArr, static_cast<int>(eraseMaskMode));
+    }
+
     if (!iter.isValid() || pageIdx >= pageCount) {
         response.result = RES_BAD_REQ_DATA;
         return;
@@ -1060,6 +1755,8 @@ void MuPdfBridge::processUpdateAnnot(CmdRequest &request, CmdResponse &response)
 
     std::string contents = contentsPtr ? reinterpret_cast<const char *>(contentsPtr) : "";
     float color[3] = {colorArr[0], colorArr[1], colorArr[2]};
+    float fillColor[3] = {hasFill && fillArr ? fillArr[0] : 1.f, hasFill && fillArr ? fillArr[1] : 1.f, hasFill && fillArr ? fillArr[2] : 1.f};
+    float borderColor[3] = {hasBorderColor && borderColArr ? borderColArr[0] : 0.f, hasBorderColor && borderColArr ? borderColArr[1] : 0.f, hasBorderColor && borderColArr ? borderColArr[2] : 0.f};
 
     fz_try(ctx) {
         pdf_page *page = reinterpret_cast<pdf_page *>(getPage(pageIdx, false));
@@ -1067,62 +1764,145 @@ void MuPdfBridge::processUpdateAnnot(CmdRequest &request, CmdResponse &response)
         pdf_annot *annot = findAnnotByObjNum(ctx, page, static_cast<int>(objNum));
         if (!annot) fz_throw(ctx, FZ_ERROR_GENERIC, "annot not found");
 
+        fz_rect bounds = fz_empty_rect;
+        fz_bound_page(ctx, reinterpret_cast<fz_page *>(page), &bounds);
+
         pdf_xref_ensure_incremental_object(ctx, pdf, static_cast<int>(objNum));
         int type = fromFzAnnotType(pdf_annot_type(ctx, annot));
-        bool isInkHighlightUpdate = (type == ANNOT_TYPE_INK) && annotIsHighlighterBlend(ctx, annot);
-        setAnnotColor(ctx, pdf, annot->obj, color);
-        float effectiveOpacity = (isInkHighlightUpdate || type == ANNOT_TYPE_HIGHLIGHT) ? 1.f : std::clamp(opacity, 0.05f, 1.f);
+        bool isInkHighlight = (type == ANNOT_TYPE_INK) && annotIsHighlighterBlend(ctx, annot);
+        bool isArrow = (type == ANNOT_TYPE_LINE) && lineHasArrowEnding(ctx, annot->obj);
+
+        float effectiveOpacity = (isInkHighlight || type == ANNOT_TYPE_HIGHLIGHT)
+            ? 1.f
+            : std::clamp(opacity, 0.05f, 1.f);
         pdf_dict_put_drop(ctx, annot->obj, PDF_NAME_CA, pdf_new_real(ctx, pdf, effectiveOpacity));
         putPdfUtf8String(ctx, pdf, annot->obj, "Contents", contents);
         std::string date = nowPdfDate();
         pdf_dict_puts_drop(ctx, annot->obj, "M", pdf_new_string(ctx, pdf, date.c_str(), static_cast<int>(date.size())));
-        if (type == ANNOT_TYPE_HIGHLIGHT || type == ANNOT_TYPE_UNDERLINE || type == ANNOT_TYPE_STRIKEOUT) {
-            pdf_obj *qpObj = pdf_dict_get(ctx, annot->obj, PDF_NAME_QuadPoints);
+
+        fz_rect targetPdfRect = annot->rect;
+        if (hasRect && rectArr) {
+            fz_point pt0 = pageToPdf(page, normToPage(bounds, rectArr[0], rectArr[1]));
+            fz_point pt1 = pageToPdf(page, normToPage(bounds, rectArr[2], rectArr[3]));
+            targetPdfRect = {
+                std::min(pt0.x, pt1.x), std::min(pt0.y, pt1.y),
+                std::max(pt0.x, pt1.x), std::max(pt0.y, pt1.y)
+            };
+        } else if (type == ANNOT_TYPE_SQUARE || type == ANNOT_TYPE_CIRCLE) {
+            targetPdfRect = insetShapeRectByRD(ctx, annot->obj, annot->rect);
+        }
+
+        if (type == ANNOT_TYPE_HIGHLIGHT || type == ANNOT_TYPE_UNDERLINE ||
+            type == ANNOT_TYPE_STRIKEOUT || type == ANNOT_TYPE_SQUIGGLY) {
+            setRgbArray(ctx, pdf, annot->obj, "C", color);
             std::vector<fz_point> pdfQuads;
-            if (qpObj) {
-                int len = pdf_array_len(ctx, qpObj);
-                for (int i = 0; i + 1 < len; i += 2) {
-                    pdfQuads.push_back({
-                        pdf_to_real(ctx, pdf_array_get(ctx, qpObj, i)),
-                        pdf_to_real(ctx, pdf_array_get(ctx, qpObj, i + 1))
-                    });
+            if (quadFloatCount >= 4 && quadArr) {
+                std::vector<fz_point> pageQuadPts;
+                for (uint32_t i = 0; i + 3 < quadFloatCount; i += 4) {
+                    float l = quadArr[i], t = quadArr[i + 1], r = quadArr[i + 2], b = quadArr[i + 3];
+                    fz_point tl = normToPage(bounds, l, t);
+                    fz_point tr = normToPage(bounds, r, t);
+                    fz_point bl = normToPage(bounds, l, b);
+                    fz_point br = normToPage(bounds, r, b);
+                    pageQuadPts.push_back(tl); pageQuadPts.push_back(tr);
+                    pageQuadPts.push_back(bl); pageQuadPts.push_back(br);
+                    pdfQuads.push_back(pageToPdf(page, tl));
+                    pdfQuads.push_back(pageToPdf(page, tr));
+                    pdfQuads.push_back(pageToPdf(page, bl));
+                    pdfQuads.push_back(pageToPdf(page, br));
                 }
-            }
-            buildMarkupAppearance(ctx, pdf, page, annot, type, pdfQuads, color, std::clamp(opacity, 0.05f, 1.f));
-        } else if (type == ANNOT_TYPE_TEXT) {
-            buildStickyNoteAppearance(ctx, pdf, annot, color, std::clamp(opacity, 0.1f, 1.f));
-        } else if (type == ANNOT_TYPE_FREETEXT) {
-            buildFreeTextAppearance(ctx, pdf, page, annot, annot->rect, contents, annotationFontPath, fontSize, color, std::clamp(opacity, 0.1f, 1.f));
-        } else if (type == ANNOT_TYPE_INK) {
-            bool isInkHighlight = annotIsHighlighterBlend(ctx, annot);
-            pdf_obj *inkObj = pdf_dict_get(ctx, annot->obj, PDF_NAME_InkList);
-            float bw = 2.f;
-            pdf_obj *bsObj = pdf_dict_get(ctx, annot->obj, PDF_NAME_BS);
-            if (bsObj) {
-                pdf_obj *wObj = pdf_dict_get(ctx, bsObj, PDF_NAME_W);
-                if (wObj) bw = pdf_to_real(ctx, wObj);
-            }
-            std::vector<std::vector<fz_point>> pdfPaths;
-            if (inkObj && pdf_is_array(ctx, inkObj)) {
-                int sCount = pdf_array_len(ctx, inkObj);
-                for (int s = 0; s < sCount; ++s) {
-                    pdf_obj *arc = pdf_array_get(ctx, inkObj, s);
-                    int aLen = pdf_array_len(ctx, arc) / 2;
-                    std::vector<fz_point> stroke;
-                    for (int p = 0; p < aLen; ++p) {
-                        stroke.push_back({
-                            pdf_to_real(ctx, pdf_array_get(ctx, arc, p * 2)),
-                            pdf_to_real(ctx, pdf_array_get(ctx, arc, p * 2 + 1))
+                pdf_set_markup_annot_quadpoints(ctx, pdf, annot, pageQuadPts.data(), static_cast<int>(pageQuadPts.size()));
+            } else {
+                pdf_obj *qpObj = pdf_dict_get(ctx, annot->obj, PDF_NAME_QuadPoints);
+                if (qpObj) {
+                    int len = pdf_array_len(ctx, qpObj);
+                    for (int i = 0; i + 1 < len; i += 2) {
+                        pdfQuads.push_back({
+                            pdf_to_real(ctx, pdf_array_get(ctx, qpObj, i)),
+                            pdf_to_real(ctx, pdf_array_get(ctx, qpObj, i + 1))
                         });
                     }
-                    if (!stroke.empty()) pdfPaths.push_back(std::move(stroke));
                 }
             }
-            float inkAlpha = isInkHighlight ? 1.f : std::clamp(opacity, 0.1f, 1.f);
-            if (isInkHighlight) {
-                pdf_dict_put_drop(ctx, annot->obj, PDF_NAME_CA, pdf_new_real(ctx, pdf, 1.f));
+            buildMarkupAppearance(ctx, pdf, page, annot, type, pdfQuads, color, effectiveOpacity);
+        } else if (type == ANNOT_TYPE_TEXT) {
+            setRgbArray(ctx, pdf, annot->obj, "C", color);
+            if (hasRect && rectArr) {
+                fz_point pt = normToPage(bounds, rectArr[0], rectArr[1]);
+                pdf_set_text_annot_position(ctx, pdf, annot, pt);
             }
-            buildInkAppearance(ctx, pdf, page, annot, pdfPaths, color, inkAlpha, std::max(0.5f, bw), isInkHighlight);
+            bool isReply = (pdf_dict_gets(ctx, annot->obj, "IRT") != nullptr);
+            if (!isReply) {
+                buildStickyNoteAppearance(ctx, pdf, annot, color, effectiveOpacity);
+            }
+        } else if (type == ANNOT_TYPE_FREETEXT) {
+            if (hasFill) setRgbArray(ctx, pdf, annot->obj, "C", fillColor);
+            else pdf_dict_del(ctx, annot->obj, PDF_NAME_C);
+            setFreeTextBorderColor(ctx, pdf, annot->obj, hasBorderColor != 0, borderColor);
+            setBorderWidth(ctx, pdf, annot->obj, hasBorderColor ? std::max(0.5f, borderWidth) : 0.f);
+            buildFreeTextAppearance(
+                ctx, pdf, page, annot, targetPdfRect, contents, annotationFontPath, fontSize,
+                color, hasFill != 0, fillColor, hasBorderColor != 0, borderColor,
+                borderWidth, static_cast<int>(alignment), effectiveOpacity
+            );
+        } else if (type == ANNOT_TYPE_INK) {
+            setRgbArray(ctx, pdf, annot->obj, "C", color);
+            float bw = std::max(0.5f, borderWidth);
+            setBorderWidth(ctx, pdf, annot->obj, bw);
+            std::vector<std::vector<fz_point>> pdfPaths;
+            if (inkFloatCount > 0 && inkArr) {
+                writeInkListFromFlat(ctx, pdf, page, annot, bounds, inkArr, inkFloatCount, color, bw, pdfPaths);
+            } else {
+                pdf_obj *inkObj = pdf_dict_get(ctx, annot->obj, PDF_NAME_InkList);
+                if (inkObj && pdf_is_array(ctx, inkObj)) {
+                    int sCount = pdf_array_len(ctx, inkObj);
+                    for (int s = 0; s < sCount; ++s) {
+                        pdf_obj *arc = pdf_array_get(ctx, inkObj, s);
+                        int aLen = pdf_array_len(ctx, arc) / 2;
+                        std::vector<fz_point> stroke;
+                        for (int p = 0; p < aLen; ++p) {
+                            stroke.push_back({
+                                pdf_to_real(ctx, pdf_array_get(ctx, arc, p * 2)),
+                                pdf_to_real(ctx, pdf_array_get(ctx, arc, p * 2 + 1))
+                            });
+                        }
+                        if (!stroke.empty()) pdfPaths.push_back(std::move(stroke));
+                    }
+                }
+            }
+            if (!pdfPaths.empty()) {
+                buildInkAppearance(ctx, pdf, page, annot, pdfPaths, color, isInkHighlight ? 1.f : effectiveOpacity, bw, isInkHighlight);
+            }
+        } else if (type == ANNOT_TYPE_SQUARE || type == ANNOT_TYPE_CIRCLE) {
+            setRgbArray(ctx, pdf, annot->obj, "C", color);
+            if (hasFill) setRgbArray(ctx, pdf, annot->obj, "IC", fillColor);
+            else pdf_dict_dels(ctx, annot->obj, "IC");
+            setBorderWidth(ctx, pdf, annot->obj, std::max(0.5f, borderWidth));
+            if (eraseMaskMode == 0) {
+                writeEraseMaskFlat(ctx, pdf, annot->obj, nullptr, 0);
+            } else if (eraseMaskMode != 0xFFFFFFFFu && eraseMaskMode > 0 && eraseMaskArr) {
+                writeEraseMaskFlat(ctx, pdf, annot->obj, eraseMaskArr, eraseMaskMode);
+            }
+            buildShapeAppearance(ctx, pdf, page, annot, type, targetPdfRect, color, hasFill != 0, fillColor, effectiveOpacity, borderWidth);
+        } else if (type == ANNOT_TYPE_LINE) {
+            setRgbArray(ctx, pdf, annot->obj, "C", color);
+            setBorderWidth(ctx, pdf, annot->obj, std::max(0.5f, borderWidth));
+            fz_point p0, p1;
+            if (hasLinePts && lineArr) {
+                p0 = pageToPdf(page, normToPage(bounds, lineArr[0], lineArr[1]));
+                p1 = pageToPdf(page, normToPage(bounds, lineArr[2], lineArr[3]));
+            } else {
+                pdf_obj *lObj = pdf_dict_gets(ctx, annot->obj, "L");
+                if (lObj && pdf_is_array(ctx, lObj) && pdf_array_len(ctx, lObj) >= 4) {
+                    p0 = {pdf_to_real(ctx, pdf_array_get(ctx, lObj, 0)), pdf_to_real(ctx, pdf_array_get(ctx, lObj, 1))};
+                    p1 = {pdf_to_real(ctx, pdf_array_get(ctx, lObj, 2)), pdf_to_real(ctx, pdf_array_get(ctx, lObj, 3))};
+                } else {
+                    p0 = {targetPdfRect.x0, targetPdfRect.y0};
+                    p1 = {targetPdfRect.x1, targetPdfRect.y1};
+                }
+            }
+            setLineEndpointsPdf(ctx, pdf, annot->obj, p0, p1, isArrow);
+            buildLineAppearance(ctx, pdf, page, annot, p0, p1, isArrow, color, effectiveOpacity, borderWidth);
         }
 
         pdf->dirty = 1;
@@ -1155,6 +1935,21 @@ void MuPdfBridge::processDeleteAnnot(CmdRequest &request, CmdResponse &response)
     fz_try(ctx) {
         pdf_page *page = reinterpret_cast<pdf_page *>(getPage(pageIdx, false));
         if (!page) fz_throw(ctx, FZ_ERROR_GENERIC, "page not found");
+
+        // Delete any child /IRT reply annotations first so no orphan replies remain.
+        std::vector<int> childReplies;
+        for (pdf_annot *a = pdf_first_annot(ctx, page); a != nullptr; a = pdf_next_annot(ctx, page, a)) {
+            if (!a->obj) continue;
+            pdf_obj *irt = pdf_dict_gets(ctx, a->obj, "IRT");
+            if (irt && pdf_to_num(ctx, irt) == static_cast<int>(objNum)) {
+                childReplies.push_back(pdf_to_num(ctx, a->obj));
+            }
+        }
+        for (int replyNum : childReplies) {
+            pdf_annot *reply = findAnnotByObjNum(ctx, page, replyNum);
+            if (reply) pdf_delete_annot(ctx, pdf, page, reply);
+        }
+
         pdf_annot *annot = findAnnotByObjNum(ctx, page, static_cast<int>(objNum));
         if (!annot) fz_throw(ctx, FZ_ERROR_GENERIC, "annot not found");
         pdf_delete_annot(ctx, pdf, page, annot);
@@ -1188,7 +1983,6 @@ void MuPdfBridge::processSavePdf(CmdRequest &request, CmdResponse &response) {
     }
 
     std::string outPath = reinterpret_cast<const char *>(outPathPtr);
-    // Basic path hygiene: reject path traversal segments.
     if (outPath.empty() || outPath.find("..") != std::string::npos || outPath[0] != '/') {
         response.result = RES_BAD_REQ_DATA;
         return;

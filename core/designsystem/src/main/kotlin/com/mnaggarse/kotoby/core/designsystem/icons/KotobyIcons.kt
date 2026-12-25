@@ -515,4 +515,97 @@ object KotobyIcons {
             }
         }
     }
+
+    val Squiggly: ImageVector by lazy {
+        vec("Squiggly") {
+            stroked(2f) {
+                moveTo(7f, 4f); verticalLineTo(10f); arcToRelative(5f, 5f, 0f, false, false, 10f, 0f); verticalLineTo(4f)
+                moveTo(3f, 20f); lineTo(6f, 18f); lineTo(9f, 20f); lineTo(12f, 18f); lineTo(15f, 20f); lineTo(18f, 18f); lineTo(21f, 20f)
+            }
+        }
+    }
+
+    val SquareShape: ImageVector by lazy {
+        vec("SquareShape") {
+            stroked(2f) {
+                moveTo(4f, 5f); horizontalLineTo(20f); verticalLineTo(19f); horizontalLineTo(4f); close()
+            }
+        }
+    }
+
+    val CircleShape: ImageVector by lazy {
+        vec("CircleShape") {
+            stroked(2f) {
+                moveTo(12f, 4f)
+                arcToRelative(8f, 8f, 0f, true, false, 0f, 16f)
+                arcToRelative(8f, 8f, 0f, true, false, 0f, -16f)
+            }
+        }
+    }
+
+    val LineShape: ImageVector by lazy {
+        vec("LineShape") {
+            stroked(2.1f) { moveTo(5f, 19f); lineTo(19f, 5f) }
+        }
+    }
+
+    val ArrowShape: ImageVector by lazy {
+        vec("ArrowShape") {
+            stroked(2f) {
+                moveTo(5f, 19f); lineTo(19f, 5f)
+                moveTo(11f, 5f); horizontalLineTo(19f); verticalLineTo(13f)
+            }
+        }
+    }
+
+    val Reply: ImageVector by lazy {
+        vec("Reply") {
+            stroked(1.9f) {
+                moveTo(21f, 15f)
+                arcToRelative(2f, 2f, 0f, false, true, -2f, 2f)
+                horizontalLineTo(7f)
+                lineTo(3f, 21f)
+                verticalLineTo(5f)
+                arcToRelative(2f, 2f, 0f, false, true, 2f, -2f)
+                horizontalLineTo(19f)
+                arcToRelative(2f, 2f, 0f, false, true, 2f, 2f)
+                close()
+                moveTo(8f, 8f); lineTo(16f, 8f)
+                moveTo(8f, 12f); lineTo(13f, 12f)
+            }
+        }
+    }
+
+    val AlignLeft: ImageVector by lazy {
+        vec("AlignLeft") {
+            stroked(2f) {
+                moveTo(4f, 6f); lineTo(20f, 6f)
+                moveTo(4f, 10f); lineTo(14f, 10f)
+                moveTo(4f, 14f); lineTo(20f, 14f)
+                moveTo(4f, 18f); lineTo(12f, 18f)
+            }
+        }
+    }
+
+    val AlignCenter: ImageVector by lazy {
+        vec("AlignCenter") {
+            stroked(2f) {
+                moveTo(4f, 6f); lineTo(20f, 6f)
+                moveTo(7f, 10f); lineTo(17f, 10f)
+                moveTo(4f, 14f); lineTo(20f, 14f)
+                moveTo(8f, 18f); lineTo(16f, 18f)
+            }
+        }
+    }
+
+    val AlignRight: ImageVector by lazy {
+        vec("AlignRight") {
+            stroked(2f) {
+                moveTo(4f, 6f); lineTo(20f, 6f)
+                moveTo(10f, 10f); lineTo(20f, 10f)
+                moveTo(4f, 14f); lineTo(20f, 14f)
+                moveTo(12f, 18f); lineTo(20f, 18f)
+            }
+        }
+    }
 }

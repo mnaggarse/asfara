@@ -10,10 +10,14 @@ import com.mnaggarse.kotoby.core.database.repository.LibraryRepository
 import com.mnaggarse.kotoby.core.datastore.SettingsRepository
 import com.mnaggarse.kotoby.core.model.AnnotCreateRequest
 import com.mnaggarse.kotoby.core.model.AnnotTool
+import com.mnaggarse.kotoby.core.model.AnnotUpdateRequest
+import com.mnaggarse.kotoby.core.model.AnnotationPreferences
 import com.mnaggarse.kotoby.core.model.AnnotationType
 import com.mnaggarse.kotoby.core.model.Book
 import com.mnaggarse.kotoby.core.model.Bookmark
 import com.mnaggarse.kotoby.core.model.CropSettings
+import com.mnaggarse.kotoby.core.model.EraseMaskStroke
+import com.mnaggarse.kotoby.core.model.EraserMode
 import com.mnaggarse.kotoby.core.model.NormalizedPoint
 import com.mnaggarse.kotoby.core.model.NormalizedRect
 import com.mnaggarse.kotoby.core.model.PageColorMode
@@ -23,10 +27,11 @@ import com.mnaggarse.kotoby.core.model.PdfAnnotation
 import com.mnaggarse.kotoby.core.model.PdfOutlineItem
 import com.mnaggarse.kotoby.core.model.ReaderThemeConfig
 import com.mnaggarse.kotoby.core.model.ReadingDirection
-import com.mnaggarse.kotoby.core.model.ReflowParagraph
 import com.mnaggarse.kotoby.core.model.SaveResult
 import com.mnaggarse.kotoby.core.model.SearchHit
+import com.mnaggarse.kotoby.core.model.TextAlignment
 import com.mnaggarse.kotoby.core.model.TextHitbox
+import com.mnaggarse.kotoby.core.model.ToolStyle
 import com.mnaggarse.kotoby.core.readerengine.OpenSessionResult
 import com.mnaggarse.kotoby.core.readerengine.PdfDocumentSession
 import com.mnaggarse.kotoby.core.readerengine.PdfEngineManager
@@ -61,7 +66,16 @@ sealed class UndoAction {
     data class Added(val annotation: PdfAnnotation) : UndoAction()
     data class Deleted(val annotation: PdfAnnotation) : UndoAction()
     data class Updated(val before: PdfAnnotation, val after: PdfAnnotation) : UndoAction()
+    data class Batch(val actions: List<UndoAction>) : UndoAction()
 }
+
+data class PendingPageOverlay(
+    val id: Long,
+    val pageIndex: Int,
+    val annotation: PdfAnnotation,
+    val replacesObjNum: Int? = null,
+    val targetRevision: Int = Int.MAX_VALUE,
+)
 
 data class ReaderUiState(
     val isLoading: Boolean = true,
@@ -79,18 +93,16 @@ data class ReaderUiState(
     val themeConfig: ReaderThemeConfig = ReaderThemeConfig(),
     val keepScreenOn: Boolean = true,
     val volumeKeysPaging: Boolean = false,
-    val brightnessOverride: Float = -1f, // -1f means system brightness
-    val reflowEnabled: Boolean = false,
-    val reflowFontSizeSp: Float = 18f,
-    val reflowParagraphs: List<ReflowParagraph> = emptyList(),
     val supportsTextExtraction: Boolean = false,
+    val annotateMode: Boolean = false,
     val activeTool: AnnotTool = AnnotTool.NONE,
-    val selectedColorRgb: Int = 0xFEF08A,
-    val inkStrokeWidth: Float = 2.8f,
-    val inkHighlightWidth: Float = 14f,
-    val freeTextFontSize: Float = 15f,
+    val annotationAuthor: String = "Kotoby",
+    val annotationPrefs: AnnotationPreferences = AnnotationPreferences(),
+    val selectedAnnotation: PdfAnnotation? = null,
+    val hiddenAnnotObjNum: Int? = null,
     val annotationsByPage: Map<Int, List<PdfAnnotation>> = emptyMap(),
     val allAnnotations: List<PdfAnnotation> = emptyList(),
+    val pendingOverlaysByPage: Map<Int, List<PendingPageOverlay>> = emptyMap(),
     val outline: List<PdfOutlineItem> = emptyList(),
     val bookmarks: List<Bookmark> = emptyList(),
     val searchQuery: String = "",
@@ -105,6 +117,12 @@ data class ReaderUiState(
 ) {
     val isCurrentPageBookmarked: Boolean
         get() = bookmarks.any { it.pageIndex == currentPage }
+
+    val activeToolStyle: ToolStyle
+        get() = annotationPrefs.styleFor(activeTool)
+
+    val topLevelAnnotations: List<PdfAnnotation>
+        get() = allAnnotations.filter { !it.isReply }
 
     fun effectiveCropRectForPage(pageIndex: Int): NormalizedRect {
         if (cropSettings.autoCrop) {
@@ -148,8 +166,20 @@ class ReaderViewModel @Inject constructor(
 
     private val undoStack = ArrayDeque<UndoAction>()
     private val redoStack = ArrayDeque<UndoAction>()
+    private var annotateSessionStartUndoDepth = 0
+    private var preAnnotateRedoSnapshot: List<UndoAction> = emptyList()
+    private var hadUnsavedBeforeAnnotate = false
+    private val activeAnnotJobs = mutableListOf<Job>()
+    private var nextPendingOverlayId = -1L
+    private var cleanBitmapEntry: Pair<String, Bitmap>? = null
 
-    // Bounded LRU cache sized to ~48 MB for crisp, silky-smooth scrolling without OOM.
+    private fun trackAnnotJob(block: suspend () -> Unit): Job {
+        val job = viewModelScope.launch { block() }
+        activeAnnotJobs.add(job)
+        job.invokeOnCompletion { activeAnnotJobs.remove(job) }
+        return job
+    }
+
     private val bitmapCache = object : LruCache<String, Bitmap>(48 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
@@ -157,6 +187,7 @@ class ReaderViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             observeBookmarks()
+            observeAnnotationPrefs()
             loadBookAndOpen(password = null)
         }
     }
@@ -166,6 +197,14 @@ class ReaderViewModel @Inject constructor(
         viewModelScope.launch {
             libraryRepository.observeBookmarks(bookId).collect { list ->
                 _uiState.update { it.copy(bookmarks = list) }
+            }
+        }
+    }
+
+    private fun observeAnnotationPrefs() {
+        viewModelScope.launch {
+            settingsRepository.annotationPrefs.collect { prefs ->
+                _uiState.update { it.copy(annotationPrefs = prefs) }
             }
         }
     }
@@ -205,6 +244,7 @@ class ReaderViewModel @Inject constructor(
                 themeConfig = theme,
                 keepScreenOn = appSettings.keepScreenOn,
                 volumeKeysPaging = appSettings.volumeKeysPaging,
+                annotationAuthor = appSettings.annotationAuthor,
             )
         }
 
@@ -247,7 +287,6 @@ class ReaderViewModel @Inject constructor(
                 _uiState.update { it.copy(isLoading = false, needsPassword = true, wrongPassword = true) }
             }
             OpenSessionResult.FileMissing -> {
-                // Auto-remove missing book per user specification.
                 libraryRepository.removeBook(bookId, revokePermission = true)
                 _uiState.update { it.copy(isLoading = false, error = ReaderError.FileMissing) }
             }
@@ -278,12 +317,7 @@ class ReaderViewModel @Inject constructor(
                 )
             }
             val hasText = runCatching { s.hasExtractableText(_uiState.value.currentPage) }.getOrDefault(false)
-            _uiState.update {
-                it.copy(
-                    supportsTextExtraction = hasText,
-                    reflowEnabled = if (hasText) it.reflowEnabled else false,
-                )
-            }
+            _uiState.update { it.copy(supportsTextExtraction = hasText) }
             refreshBookCover()
         }
     }
@@ -324,11 +358,72 @@ class ReaderViewModel @Inject constructor(
         return dims
     }
 
-    suspend fun renderPageBitmap(pageIndex: Int, widthPx: Int): Bitmap? {
+    private fun cleanBitmapKey(pageIndex: Int, hiddenAnnotObjNum: Int, widthPx: Int): String {
+        val state = _uiState.value
+        val cropRect = state.effectiveCropRectForPage(pageIndex)
+        val bucketWidth = ((widthPx + 63) / 64) * 64
+        return "${pageIndex}_${hiddenAnnotObjNum}_${bucketWidth}_${cropRect.left}_${cropRect.top}_${cropRect.right}_${cropRect.bottom}_${state.renderEpoch}"
+    }
+
+    fun getCachedCleanBitmap(pageIndex: Int, hiddenAnnotObjNum: Int, widthPx: Int): Bitmap? {
+        val key = cleanBitmapKey(pageIndex, hiddenAnnotObjNum, widthPx)
+        val entry = cleanBitmapEntry ?: return null
+        return if (entry.first == key && !entry.second.isRecycled) entry.second else null
+    }
+
+    suspend fun getOrRenderCleanBitmap(pageIndex: Int, hiddenAnnotObjNum: Int, widthPx: Int): Bitmap? {
+        val s = session ?: return null
+        val key = cleanBitmapKey(pageIndex, hiddenAnnotObjNum, widthPx)
+        cleanBitmapEntry?.let { if (it.first == key && !it.second.isRecycled) return it.second }
+        val state = _uiState.value
+        val cropRect = state.effectiveCropRectForPage(pageIndex)
+        val bucketWidth = ((widthPx + 63) / 64) * 64
+        val bmp = runCatching {
+            s.renderPageWithoutAnnotation(pageIndex, hiddenAnnotObjNum, bucketWidth, cropRect)
+        }.getOrNull() ?: return null
+        cleanBitmapEntry = key to bmp
+        return bmp
+    }
+
+    private fun evictPageFromBitmapCache(pageIndex: Int) {
+        val prefix = "${pageIndex}_"
+        bitmapCache.snapshot().keys.filter { it.startsWith(prefix) }.forEach { bitmapCache.remove(it) }
+    }
+
+    fun onPageRevisionRendered(pageIndex: Int, renderedRevision: Int) {
+        val currentList = _uiState.value.pendingOverlaysByPage[pageIndex].orEmpty()
+        if (currentList.isEmpty()) return
+        val remaining = currentList.filter { it.targetRevision > renderedRevision }
+        if (remaining.size == currentList.size) return
+        val removedReplaces = currentList
+            .filter { it.targetRevision <= renderedRevision }
+            .mapNotNull { it.replacesObjNum }
+            .toSet()
+        if (removedReplaces.isNotEmpty()) {
+            cleanBitmapEntry?.let { (key, _) ->
+                if (removedReplaces.any { obj -> key.startsWith("${pageIndex}_${obj}_") }) {
+                    cleanBitmapEntry = null
+                }
+            }
+        }
+        _uiState.update { st ->
+            val nextMap = if (remaining.isEmpty()) {
+                st.pendingOverlaysByPage - pageIndex
+            } else {
+                st.pendingOverlaysByPage + (pageIndex to remaining)
+            }
+            st.copy(pendingOverlaysByPage = nextMap)
+        }
+    }
+
+    suspend fun renderPageBitmap(pageIndex: Int, widthPx: Int, hiddenAnnotObjNum: Int? = null): Bitmap? {
         val s = session ?: return null
         val preState = _uiState.value
         if (preState.cropSettings.autoCrop && !preState.smartCrops.containsKey(pageIndex)) {
             computeSmartCropIfNeeded(pageIndex)
+        }
+        if (hiddenAnnotObjNum != null) {
+            return getOrRenderCleanBitmap(pageIndex, hiddenAnnotObjNum, widthPx)
         }
         val state = _uiState.value
         val rev = state.pageRevisions[pageIndex] ?: 0
@@ -357,11 +452,11 @@ class ReaderViewModel @Inject constructor(
         val state = _uiState.value
         val clamped = pageIndex.coerceIn(0, (state.pageCount - 1).coerceAtLeast(0))
         if (clamped == state.currentPage) return
-        _uiState.update { it.copy(currentPage = clamped) }
+        _uiState.update { it.copy(currentPage = clamped, selectedAnnotation = null, hiddenAnnotObjNum = null) }
+        cleanBitmapEntry = null
         prefetchAround(clamped)
         viewModelScope.launch {
             libraryRepository.updateProgress(bookId, clamped)
-            if (state.reflowEnabled) loadReflowForCurrentPage()
         }
     }
 
@@ -372,7 +467,95 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun toggleBars() {
-        _uiState.update { it.copy(barsVisible = !it.barsVisible) }
+        _uiState.update { it.copy(barsVisible = !it.barsVisible, selectedAnnotation = null) }
+    }
+
+    fun enterAnnotateMode() {
+        if (_uiState.value.annotateMode) return
+        autoSaveJob?.cancel()
+        hadUnsavedBeforeAnnotate = hasUnsavedChanges
+        annotateSessionStartUndoDepth = undoStack.size
+        preAnnotateRedoSnapshot = redoStack.toList()
+        redoStack.clear()
+        _uiState.update {
+            it.copy(
+                annotateMode = true,
+                barsVisible = true,
+                selectedAnnotation = null,
+                canUndo = false,
+                canRedo = false,
+            )
+        }
+    }
+
+    fun saveAndExitAnnotateMode() {
+        if (!_uiState.value.annotateMode) return
+        _uiState.update {
+            it.copy(
+                annotateMode = false,
+                activeTool = AnnotTool.NONE,
+                selectedAnnotation = null,
+                hiddenAnnotObjNum = null,
+            )
+        }
+        cleanBitmapEntry = null
+        viewModelScope.launch {
+            activeAnnotJobs.toList().forEach { it.join() }
+            annotateSessionStartUndoDepth = undoStack.size
+            preAnnotateRedoSnapshot = emptyList()
+            hadUnsavedBeforeAnnotate = false
+            flushSave(force = true)
+        }
+    }
+
+    fun discardAnnotateMode() {
+        if (!_uiState.value.annotateMode) return
+        val s = session
+        val targetDepth = annotateSessionStartUndoDepth
+        val restoreRedo = preAnnotateRedoSnapshot
+        val restoreUnsaved = hadUnsavedBeforeAnnotate
+        _uiState.update {
+            it.copy(
+                annotateMode = false,
+                activeTool = AnnotTool.NONE,
+                selectedAnnotation = null,
+                hiddenAnnotObjNum = null,
+                pendingOverlaysByPage = emptyMap(),
+                canUndo = false,
+                canRedo = false,
+            )
+        }
+        cleanBitmapEntry = null
+        viewModelScope.launch {
+            activeAnnotJobs.toList().forEach { it.join() }
+            val touchedPages = mutableSetOf<Int>()
+            if (s != null) {
+                while (undoStack.size > targetDepth) {
+                    val action = undoStack.removeLastOrNull() ?: break
+                    executeUndoAction(s, action, touchedPages)
+                }
+            }
+            redoStack.clear()
+            restoreRedo.forEach { redoStack.addLast(it) }
+            preAnnotateRedoSnapshot = emptyList()
+            annotateSessionStartUndoDepth = undoStack.size
+            hasUnsavedChanges = restoreUnsaved
+            hadUnsavedBeforeAnnotate = false
+            if (touchedPages.isNotEmpty()) {
+                _uiState.update { st ->
+                    val cleanedMap = st.pendingOverlaysByPage.filterKeys { it !in touchedPages }
+                    st.copy(pendingOverlaysByPage = cleanedMap)
+                }
+                touchedPages.forEach { refreshPageAnnotations(it) }
+            }
+            _uiState.update {
+                it.copy(
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
+                )
+            }
+            if (restoreUnsaved) scheduleAutoSave()
+        }
     }
 
     fun setScrollMode(mode: PageScrollMode) {
@@ -394,6 +577,7 @@ class ReaderViewModel @Inject constructor(
             it.copy(cropSettings = crop, renderEpoch = it.renderEpoch + 1)
         }
         bitmapCache.evictAll()
+        cleanBitmapEntry = null
         viewModelScope.launch {
             libraryRepository.updateCropPrefs(bookId, crop)
             if (crop.autoCrop) prefetchAround(_uiState.value.currentPage)
@@ -430,60 +614,59 @@ class ReaderViewModel @Inject constructor(
     fun updateThemeConfig(theme: ReaderThemeConfig) {
         _uiState.update { it.copy(themeConfig = theme, renderEpoch = it.renderEpoch + 1) }
         bitmapCache.evictAll()
+        cleanBitmapEntry = null
         viewModelScope.launch {
             libraryRepository.updateColorPrefs(bookId, theme)
             session?.setThemeConfig(theme)
         }
     }
 
-    fun setBrightnessOverride(value: Float) {
-        _uiState.update { it.copy(brightnessOverride = value) }
-    }
-
-    fun toggleReflow() {
-        if (!_uiState.value.supportsTextExtraction) return
-        val enable = !_uiState.value.reflowEnabled
-        _uiState.update { it.copy(reflowEnabled = enable) }
-        if (enable) {
-            viewModelScope.launch { loadReflowForCurrentPage() }
-        }
-    }
-
-    fun setReflowFontSize(sp: Float) {
-        _uiState.update { it.copy(reflowFontSizeSp = sp.coerceIn(13f, 32f)) }
-    }
-
-    private suspend fun loadReflowForCurrentPage() {
-        val s = session ?: return
-        val paras = runCatching { s.extractReflowParagraphs(_uiState.value.currentPage) }.getOrDefault(emptyList())
-        _uiState.update { it.copy(reflowParagraphs = paras) }
-    }
-
     fun setActiveTool(tool: AnnotTool) {
+        if ((tool.isTextMarkup || tool == AnnotTool.SELECT_TEXT) && !_uiState.value.supportsTextExtraction) return
         _uiState.update {
             it.copy(
                 activeTool = tool,
-                // Pick sensible default ink/highlight color when switching tools.
-                selectedColorRgb = when (tool) {
-                    AnnotTool.INK -> if (it.selectedColorRgb == 0xFEF08A) 0xEF4444 else it.selectedColorRgb
-                    AnnotTool.INK_HIGHLIGHT -> if (it.selectedColorRgb == 0x1E293B) 0xFEF08A else it.selectedColorRgb
-                    AnnotTool.FREE_TEXT -> if (it.selectedColorRgb == 0xFEF08A) 0x1E293B else it.selectedColorRgb
-                    else -> it.selectedColorRgb
-                },
+                selectedAnnotation = null,
+                hiddenAnnotObjNum = null,
             )
         }
     }
 
-    fun setSelectedColor(rgb: Int) {
-        _uiState.update { it.copy(selectedColorRgb = rgb) }
+    fun updateActiveToolStyle(transform: (ToolStyle) -> ToolStyle) {
+        val tool = _uiState.value.activeTool
+        if (!tool.supportsStyle) return
+        val prefs = _uiState.value.annotationPrefs
+        val current = prefs.styleFor(tool)
+        val rawNext = transform(current)
+        val normalized = if (tool.isHighlighter) rawNext.copy(opacity = 1f) else rawNext.copy(opacity = rawNext.opacity.coerceIn(0.1f, 1f))
+        val updated = prefs.copy(toolStyles = prefs.toolStyles + (tool.name to normalized))
+        _uiState.update { it.copy(annotationPrefs = updated) }
+        viewModelScope.launch { settingsRepository.saveAnnotationPrefs(updated) }
     }
 
-    fun setInkStrokeWidth(width: Float) {
-        _uiState.update { it.copy(inkStrokeWidth = width.coerceIn(1f, 10f)) }
+    fun setEraserMode(mode: EraserMode) {
+        val updated = _uiState.value.annotationPrefs.copy(eraserMode = mode)
+        _uiState.update { it.copy(annotationPrefs = updated) }
+        viewModelScope.launch { settingsRepository.saveAnnotationPrefs(updated) }
     }
 
-    fun setInkHighlightWidth(width: Float) {
-        _uiState.update { it.copy(inkHighlightWidth = width.coerceIn(4f, 36f)) }
+    fun setEraserRadiusPt(radius: Float) {
+        val updated = _uiState.value.annotationPrefs.copy(eraserRadiusPt = radius.coerceIn(6f, 40f))
+        _uiState.update { it.copy(annotationPrefs = updated) }
+        viewModelScope.launch { settingsRepository.saveAnnotationPrefs(updated) }
+    }
+
+    fun selectAnnotation(annot: PdfAnnotation?) {
+        _uiState.update {
+            it.copy(
+                selectedAnnotation = annot?.takeIf { a -> !a.isReply },
+                hiddenAnnotObjNum = null,
+            )
+        }
+    }
+
+    fun setDraggingAnnotation(objNum: Int?) {
+        _uiState.update { it.copy(hiddenAnnotObjNum = objNum) }
     }
 
     fun toggleBookmarkCurrentPage() {
@@ -520,121 +703,615 @@ class ReaderViewModel @Inject constructor(
         contents: String = "",
         quadRects: List<NormalizedRect> = emptyList(),
         inkStrokes: List<List<NormalizedPoint>> = emptyList(),
-        colorRgb: Int = _uiState.value.selectedColorRgb,
-        borderWidth: Float = if (type == AnnotationType.INK_HIGHLIGHT) {
-            _uiState.value.inkHighlightWidth
-        } else {
-            _uiState.value.inkStrokeWidth
-        },
+        style: ToolStyle? = null,
+        lineStart: NormalizedPoint? = null,
+        lineEnd: NormalizedPoint? = null,
+        inReplyToObjNum: Int? = null,
+        selectAfterCreate: Boolean = false,
     ) {
         val s = session ?: return
+        val resolvedStyle = style ?: _uiState.value.activeToolStyle
+        val opacity = if (type.isHighlighter) 1f else resolvedStyle.opacity.coerceIn(0.05f, 1f)
+        val author = _uiState.value.annotationAuthor
         val req = AnnotCreateRequest(
             pageIndex = pageIndex,
             type = type,
             rect = rect,
-            colorRgb = colorRgb,
-            borderWidth = borderWidth,
-            fontSize = _uiState.value.freeTextFontSize,
+            colorRgb = resolvedStyle.colorRgb,
+            opacity = opacity,
+            borderWidth = resolvedStyle.borderWidth,
+            fontSize = resolvedStyle.fontSize,
             contents = contents,
+            author = author,
             quadRects = quadRects,
             inkStrokes = inkStrokes,
+            fillColorRgb = resolvedStyle.fillColorRgb,
+            borderColorRgb = resolvedStyle.borderColorRgb,
+            alignment = resolvedStyle.alignment,
+            lineStart = lineStart,
+            lineEnd = lineEnd,
+            inReplyToObjNum = inReplyToObjNum,
         )
-        viewModelScope.launch {
-            val objNum = runCatching { s.addAnnotation(req) }.getOrNull() ?: return@launch
-            val created = PdfAnnotation(
-                objNum = objNum,
-                pageIndex = pageIndex,
-                type = type,
-                rect = rect,
-                colorRgb = req.colorRgb,
-                opacity = req.opacity,
-                borderWidth = req.borderWidth,
-                fontSize = req.fontSize,
-                contents = contents,
-                quadRects = quadRects,
-                inkStrokes = inkStrokes,
-            )
+        // Optimistic overlay added synchronously so the annotation never blinks out between finger-up and bitmap render.
+        val overlayId = nextPendingOverlayId--
+        val optimistic = PdfAnnotation(
+            objNum = overlayId.toInt(),
+            pageIndex = pageIndex,
+            type = type,
+            rect = rect,
+            colorRgb = req.colorRgb,
+            opacity = req.effectiveOpacity,
+            borderWidth = req.borderWidth,
+            fontSize = req.fontSize,
+            contents = contents,
+            author = author,
+            quadRects = quadRects,
+            inkStrokes = inkStrokes,
+            fillColorRgb = req.fillColorRgb,
+            borderColorRgb = req.borderColorRgb,
+            alignment = req.alignment,
+            lineStart = lineStart,
+            lineEnd = lineEnd,
+            inReplyToObjNum = inReplyToObjNum,
+            replyType = if (inReplyToObjNum != null) "Reply" else "",
+        )
+        if (inReplyToObjNum == null) {
+            val overlay = PendingPageOverlay(id = overlayId, pageIndex = pageIndex, annotation = optimistic)
+            _uiState.update { st ->
+                val list = st.pendingOverlaysByPage[pageIndex].orEmpty() + overlay
+                st.copy(pendingOverlaysByPage = st.pendingOverlaysByPage + (pageIndex to list))
+            }
+        }
+        trackAnnotJob {
+            val objNum = runCatching { s.addAnnotation(req) }.getOrNull()
+            if (objNum == null) {
+                removePendingOverlay(pageIndex, overlayId)
+                return@trackAnnotJob
+            }
+            val created = optimistic.copy(objNum = objNum)
             undoStack.addLast(UndoAction.Added(created))
             redoStack.clear()
-            refreshPageAnnotations(pageIndex)
+            refreshPageAnnotations(
+                pageIndex = pageIndex,
+                selectObjNum = if (selectAfterCreate) objNum else null,
+                resolveOverlayId = if (inReplyToObjNum == null) overlayId else null,
+            )
             scheduleAutoSave()
         }
     }
 
-    fun updateAnnotation(annot: PdfAnnotation, newColorRgb: Int, newContents: String) {
+    fun updateAnnotation(before: PdfAnnotation, transform: (AnnotUpdateRequest) -> AnnotUpdateRequest) {
         val s = session ?: return
-        viewModelScope.launch {
-            val ok = runCatching {
-                s.updateAnnotation(
-                    pageIndex = annot.pageIndex,
-                    objNum = annot.objNum,
-                    colorRgb = newColorRgb,
-                    opacity = annot.opacity,
-                    fontSize = annot.fontSize,
-                    contents = newContents,
-                )
-            }.getOrDefault(false)
+        val base = AnnotUpdateRequest(
+            pageIndex = before.pageIndex,
+            objNum = before.objNum,
+            colorRgb = before.colorRgb,
+            opacity = if (before.type.isHighlighter) 1f else before.opacity,
+            borderWidth = before.borderWidth,
+            fontSize = before.fontSize,
+            contents = before.contents,
+            fillColorRgb = before.fillColorRgb,
+            borderColorRgb = before.borderColorRgb,
+            alignment = before.alignment,
+            rect = null,
+            lineStart = null,
+            lineEnd = null,
+            inkStrokes = null,
+            quadRects = null,
+        )
+        val rawReq = transform(base)
+        val req = if (before.type.isHighlighter) rawReq.copy(opacity = 1f) else rawReq
+        val after = before.copy(
+            colorRgb = req.colorRgb,
+            opacity = req.opacity,
+            borderWidth = req.borderWidth,
+            fontSize = req.fontSize,
+            contents = req.contents,
+            fillColorRgb = req.fillColorRgb,
+            borderColorRgb = req.borderColorRgb,
+            alignment = req.alignment,
+            rect = req.rect ?: before.rect,
+            lineStart = req.lineStart ?: before.lineStart,
+            lineEnd = req.lineEnd ?: before.lineEnd,
+            inkStrokes = req.inkStrokes ?: before.inkStrokes,
+            quadRects = req.quadRects ?: before.quadRects,
+        )
+        // Hold the moved/edited preview over the clean bitmap synchronously until the updated native bitmap lands.
+        val overlayId = nextPendingOverlayId--
+        val overlay = PendingPageOverlay(
+            id = overlayId,
+            pageIndex = before.pageIndex,
+            annotation = after,
+            replacesObjNum = before.objNum,
+        )
+        _uiState.update { st ->
+            val list = st.pendingOverlaysByPage[before.pageIndex].orEmpty() + overlay
+            st.copy(pendingOverlaysByPage = st.pendingOverlaysByPage + (before.pageIndex to list))
+        }
+        trackAnnotJob {
+            val ok = runCatching { s.updateAnnotation(req) }.getOrDefault(false)
             if (ok) {
-                val after = annot.copy(colorRgb = newColorRgb, contents = newContents)
-                undoStack.addLast(UndoAction.Updated(annot, after))
+                undoStack.addLast(UndoAction.Updated(before, after))
                 redoStack.clear()
+                val keepSelected = _uiState.value.selectedAnnotation?.objNum == before.objNum
+                refreshPageAnnotations(
+                    pageIndex = before.pageIndex,
+                    selectObjNum = if (keepSelected) before.objNum else null,
+                    resolveOverlayId = overlayId,
+                )
+                _uiState.update { st ->
+                    if (st.hiddenAnnotObjNum == before.objNum) st.copy(hiddenAnnotObjNum = null) else st
+                }
+                scheduleAutoSave()
+            } else {
+                removePendingOverlay(before.pageIndex, overlayId)
+                _uiState.update { st ->
+                    if (st.hiddenAnnotObjNum == before.objNum) st.copy(hiddenAnnotObjNum = null) else st
+                }
+            }
+        }
+    }
+
+    private fun removePendingOverlay(pageIndex: Int, overlayId: Long) {
+        _uiState.update { st ->
+            val cur = st.pendingOverlaysByPage[pageIndex].orEmpty()
+            val next = cur.filterNot { it.id == overlayId }
+            val nextMap = if (next.isEmpty()) st.pendingOverlaysByPage - pageIndex else st.pendingOverlaysByPage + (pageIndex to next)
+            st.copy(pendingOverlaysByPage = nextMap)
+        }
+    }
+
+    fun deleteAnnotation(annot: PdfAnnotation) {
+        val s = session ?: return
+        trackAnnotJob {
+            val ok = runCatching { s.deleteAnnotation(annot.pageIndex, annot.objNum) }.getOrDefault(false)
+            if (ok) {
+                undoStack.addLast(UndoAction.Deleted(annot))
+                redoStack.clear()
+                if (_uiState.value.selectedAnnotation?.objNum == annot.objNum) {
+                    _uiState.update { it.copy(selectedAnnotation = null, hiddenAnnotObjNum = null) }
+                }
                 refreshPageAnnotations(annot.pageIndex)
                 scheduleAutoSave()
             }
         }
     }
 
-    fun deleteAnnotation(annot: PdfAnnotation) {
+    fun eraseAlongPath(
+        pageIndex: Int,
+        erasePath: List<NormalizedPoint>,
+        radiusNormX: Float,
+        radiusNormY: Float,
+    ) {
         val s = session ?: return
-        viewModelScope.launch {
-            val ok = runCatching { s.deleteAnnotation(annot.pageIndex, annot.objNum) }.getOrDefault(false)
-            if (ok) {
-                undoStack.addLast(UndoAction.Deleted(annot))
+        val mode = _uiState.value.annotationPrefs.eraserMode
+        val pageAnnots = _uiState.value.annotationsByPage[pageIndex].orEmpty().filter { !it.isReply }
+        if (pageAnnots.isEmpty() || erasePath.isEmpty()) return
+        val dims = _uiState.value.pageDimensions[pageIndex] ?: PageDimensions(595f, 842f)
+
+        trackAnnotJob {
+            val batchActions = mutableListOf<UndoAction>()
+            val deletedObjNums = mutableSetOf<Int>()
+
+            for (annot in pageAnnots) {
+                if (mode == EraserMode.PARTIAL) {
+                    when (annot.type) {
+                        AnnotationType.INK, AnnotationType.INK_HIGHLIGHT -> {
+                            val halfStrokeX = (annot.borderWidth * 0.5f) / dims.widthPt.coerceAtLeast(1f)
+                            val halfStrokeY = (annot.borderWidth * 0.5f) / dims.heightPt.coerceAtLeast(1f)
+                            val split = AnnotationGeometry.splitInkStrokesByEraser(
+                                strokes = annot.inkStrokes,
+                                erasePath = erasePath,
+                                radiusX = radiusNormX + halfStrokeX * 0.55f,
+                                radiusY = radiusNormY + halfStrokeY * 0.55f,
+                            )
+                            if (split != null) {
+                                if (split.isEmpty()) {
+                                    if (runCatching { s.deleteAnnotation(pageIndex, annot.objNum) }.getOrDefault(false)) {
+                                        deletedObjNums.add(annot.objNum)
+                                        batchActions.add(UndoAction.Deleted(annot))
+                                    }
+                                } else {
+                                    val newBounds = AnnotationGeometry.boundsOfStrokes(split)
+                                    val req = AnnotUpdateRequest(
+                                        pageIndex = pageIndex,
+                                        objNum = annot.objNum,
+                                        colorRgb = annot.colorRgb,
+                                        opacity = if (annot.type.isHighlighter) 1f else annot.opacity,
+                                        borderWidth = annot.borderWidth,
+                                        fontSize = annot.fontSize,
+                                        contents = annot.contents,
+                                        rect = newBounds,
+                                        inkStrokes = split,
+                                    )
+                                    if (runCatching { s.updateAnnotation(req) }.getOrDefault(false)) {
+                                        batchActions.add(UndoAction.Updated(annot, annot.copy(rect = newBounds, inkStrokes = split)))
+                                    }
+                                }
+                            }
+                        }
+                        AnnotationType.HIGHLIGHT, AnnotationType.UNDERLINE,
+                        AnnotationType.STRIKEOUT, AnnotationType.SQUIGGLY -> {
+                            val sourceQuads = annot.quadRects.ifEmpty { listOf(annot.rect) }
+                            val remaining = AnnotationGeometry.splitQuadRectsByEraser(
+                                quads = sourceQuads,
+                                erasePath = erasePath,
+                                radiusX = radiusNormX,
+                                radiusY = radiusNormY,
+                            )
+                            if (remaining != null) {
+                                if (remaining.isEmpty()) {
+                                    if (runCatching { s.deleteAnnotation(pageIndex, annot.objNum) }.getOrDefault(false)) {
+                                        deletedObjNums.add(annot.objNum)
+                                        batchActions.add(UndoAction.Deleted(annot))
+                                    }
+                                } else {
+                                    val newBounds = AnnotationGeometry.unionRect(remaining)
+                                    val req = AnnotUpdateRequest(
+                                        pageIndex = pageIndex,
+                                        objNum = annot.objNum,
+                                        colorRgb = annot.colorRgb,
+                                        opacity = if (annot.type.isHighlighter) 1f else annot.opacity,
+                                        borderWidth = annot.borderWidth,
+                                        fontSize = annot.fontSize,
+                                        contents = annot.contents,
+                                        rect = newBounds,
+                                        quadRects = remaining,
+                                    )
+                                    if (runCatching { s.updateAnnotation(req) }.getOrDefault(false)) {
+                                        batchActions.add(UndoAction.Updated(annot, annot.copy(rect = newBounds, quadRects = remaining)))
+                                    }
+                                }
+                            }
+                        }
+                        AnnotationType.LINE, AnnotationType.ARROW -> {
+                            val ls = annot.lineStart ?: NormalizedPoint(annot.rect.left, annot.rect.top)
+                            val le = annot.lineEnd ?: NormalizedPoint(annot.rect.right, annot.rect.bottom)
+                            val halfStrokeX = (annot.borderWidth * 0.5f) / dims.widthPt.coerceAtLeast(1f)
+                            val halfStrokeY = (annot.borderWidth * 0.5f) / dims.heightPt.coerceAtLeast(1f)
+                            val pieces = AnnotationGeometry.splitLineByEraser(
+                                start = ls,
+                                end = le,
+                                erasePath = erasePath,
+                                radiusX = radiusNormX + halfStrokeX * 0.55f,
+                                radiusY = radiusNormY + halfStrokeY * 0.55f,
+                            )
+                            if (pieces != null) {
+                                if (pieces.isEmpty()) {
+                                    if (runCatching { s.deleteAnnotation(pageIndex, annot.objNum) }.getOrDefault(false)) {
+                                        deletedObjNums.add(annot.objNum)
+                                        batchActions.add(UndoAction.Deleted(annot))
+                                    }
+                                } else if (pieces.size == 1) {
+                                    val (p0, p1) = pieces[0]
+                                    val newBounds = NormalizedRect(
+                                        minOf(p0.x, p1.x), minOf(p0.y, p1.y),
+                                        maxOf(p0.x, p1.x), maxOf(p0.y, p1.y),
+                                    )
+                                    val req = AnnotUpdateRequest(
+                                        pageIndex = pageIndex,
+                                        objNum = annot.objNum,
+                                        colorRgb = annot.colorRgb,
+                                        opacity = annot.opacity,
+                                        borderWidth = annot.borderWidth,
+                                        fontSize = annot.fontSize,
+                                        contents = annot.contents,
+                                        rect = newBounds,
+                                        lineStart = p0,
+                                        lineEnd = p1,
+                                    )
+                                    if (runCatching { s.updateAnnotation(req) }.getOrDefault(false)) {
+                                        batchActions.add(UndoAction.Updated(annot, annot.copy(rect = newBounds, lineStart = p0, lineEnd = p1)))
+                                    }
+                                } else {
+                                    // Split into multiple segments; delete original and add each surviving piece.
+                                    if (runCatching { s.deleteAnnotation(pageIndex, annot.objNum) }.getOrDefault(false)) {
+                                        deletedObjNums.add(annot.objNum)
+                                        batchActions.add(UndoAction.Deleted(annot))
+                                        for ((p0, p1) in pieces) {
+                                            val keepsArrowHead = annot.type == AnnotationType.ARROW &&
+                                                kotlin.math.hypot(p1.x - le.x, p1.y - le.y) < 0.015f
+                                            val pieceType = if (keepsArrowHead) AnnotationType.ARROW else AnnotationType.LINE
+                                            val newBounds = NormalizedRect(
+                                                minOf(p0.x, p1.x), minOf(p0.y, p1.y),
+                                                maxOf(p0.x, p1.x), maxOf(p0.y, p1.y),
+                                            )
+                                            val addReq = AnnotCreateRequest(
+                                                pageIndex = pageIndex,
+                                                type = pieceType,
+                                                rect = newBounds,
+                                                colorRgb = annot.colorRgb,
+                                                opacity = annot.opacity,
+                                                borderWidth = annot.borderWidth,
+                                                fontSize = annot.fontSize,
+                                                contents = "",
+                                                author = annot.author,
+                                                lineStart = p0,
+                                                lineEnd = p1,
+                                            )
+                                            val newObj = runCatching { s.addAnnotation(addReq) }.getOrNull()
+                                            if (newObj != null) {
+                                                batchActions.add(
+                                                    UndoAction.Added(
+                                                        annot.copy(
+                                                            objNum = newObj,
+                                                            type = pieceType,
+                                                            rect = newBounds,
+                                                            contents = "",
+                                                            lineStart = p0,
+                                                            lineEnd = p1,
+                                                        ),
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        AnnotationType.SQUARE, AnnotationType.CIRCLE -> {
+                            val halfStrokeX = (annot.borderWidth * 0.5f) / dims.widthPt.coerceAtLeast(1f)
+                            val halfStrokeY = (annot.borderWidth * 0.5f) / dims.heightPt.coerceAtLeast(1f)
+                            if (annot.fillColorRgb != null) {
+                                // Filled shape: carve out only the erased region via an ISO 32000-1 luminosity /SMask
+                                // so both the fill and border stay intact everywhere else (and stay vector-sharp).
+                                if (AnnotationGeometry.erasePathHitsAnnotation(annot, erasePath, radiusNormX + halfStrokeX * 0.5f, radiusNormY + halfStrokeY * 0.5f)) {
+                                    val w = annot.rect.width.coerceAtLeast(1e-4f)
+                                    val h = annot.rect.height.coerceAtLeast(1e-4f)
+                                    val localStroke = EraseMaskStroke(
+                                        radiusX = radiusNormX / w,
+                                        radiusY = radiusNormY / h,
+                                        points = erasePath.map { pt ->
+                                            NormalizedPoint((pt.x - annot.rect.left) / w, (pt.y - annot.rect.top) / h)
+                                        },
+                                    )
+                                    val nextMask = annot.eraseMaskStrokes + localStroke
+                                    val req = AnnotUpdateRequest(
+                                        pageIndex = pageIndex,
+                                        objNum = annot.objNum,
+                                        colorRgb = annot.colorRgb,
+                                        opacity = annot.opacity,
+                                        borderWidth = annot.borderWidth,
+                                        fontSize = annot.fontSize,
+                                        contents = annot.contents,
+                                        fillColorRgb = annot.fillColorRgb,
+                                        borderColorRgb = annot.borderColorRgb,
+                                        alignment = annot.alignment,
+                                        rect = annot.rect,
+                                        eraseMaskStrokes = nextMask,
+                                    )
+                                    if (runCatching { s.updateAnnotation(req) }.getOrDefault(false)) {
+                                        batchActions.add(UndoAction.Updated(annot, annot.copy(eraseMaskStrokes = nextMask)))
+                                    }
+                                }
+                            } else {
+                                // Unfilled shape: slice the perimeter into editable Ink strokes.
+                                val perimeter = AnnotationGeometry.shapePerimeterPolyline(annot.type, annot.rect)
+                                val split = AnnotationGeometry.splitInkStrokesByEraser(
+                                    strokes = listOf(perimeter),
+                                    erasePath = erasePath,
+                                    radiusX = radiusNormX + halfStrokeX * 0.55f,
+                                    radiusY = radiusNormY + halfStrokeY * 0.55f,
+                                )
+                                if (split != null) {
+                                    if (runCatching { s.deleteAnnotation(pageIndex, annot.objNum) }.getOrDefault(false)) {
+                                        deletedObjNums.add(annot.objNum)
+                                        batchActions.add(UndoAction.Deleted(annot))
+                                        if (split.isNotEmpty()) {
+                                            val newBounds = AnnotationGeometry.boundsOfStrokes(split)
+                                            val inkReq = AnnotCreateRequest(
+                                                pageIndex = pageIndex,
+                                                type = AnnotationType.INK,
+                                                rect = newBounds,
+                                                colorRgb = annot.colorRgb,
+                                                opacity = annot.opacity,
+                                                borderWidth = annot.borderWidth,
+                                                fontSize = annot.fontSize,
+                                                contents = "",
+                                                author = annot.author,
+                                                inkStrokes = split,
+                                            )
+                                            val newObj = runCatching { s.addAnnotation(inkReq) }.getOrNull()
+                                            if (newObj != null) {
+                                                batchActions.add(
+                                                    UndoAction.Added(
+                                                        PdfAnnotation(
+                                                            objNum = newObj,
+                                                            pageIndex = pageIndex,
+                                                            type = AnnotationType.INK,
+                                                            rect = newBounds,
+                                                            colorRgb = annot.colorRgb,
+                                                            opacity = annot.opacity,
+                                                            borderWidth = annot.borderWidth,
+                                                            fontSize = annot.fontSize,
+                                                            contents = "",
+                                                            author = annot.author,
+                                                            inkStrokes = split,
+                                                        ),
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        AnnotationType.FREE_TEXT, AnnotationType.STICKY_NOTE -> {
+                            if (AnnotationGeometry.erasePathHitsAnnotation(annot, erasePath, radiusNormX, radiusNormY)) {
+                                if (runCatching { s.deleteAnnotation(pageIndex, annot.objNum) }.getOrDefault(false)) {
+                                    deletedObjNums.add(annot.objNum)
+                                    batchActions.add(UndoAction.Deleted(annot))
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if (AnnotationGeometry.erasePathHitsAnnotation(annot, erasePath, radiusNormX, radiusNormY)) {
+                        if (runCatching { s.deleteAnnotation(pageIndex, annot.objNum) }.getOrDefault(false)) {
+                            deletedObjNums.add(annot.objNum)
+                            batchActions.add(UndoAction.Deleted(annot))
+                        }
+                    }
+                }
+            }
+            if (batchActions.isNotEmpty()) {
+                undoStack.addLast(if (batchActions.size == 1) batchActions[0] else UndoAction.Batch(batchActions))
                 redoStack.clear()
-                refreshPageAnnotations(annot.pageIndex)
+                if (_uiState.value.selectedAnnotation?.objNum in deletedObjNums) {
+                    _uiState.update { it.copy(selectedAnnotation = null, hiddenAnnotObjNum = null) }
+                }
+                refreshPageAnnotations(pageIndex)
                 scheduleAutoSave()
+            }
+        }
+    }
+
+    private suspend fun executeUndoAction(s: PdfDocumentSession, action: UndoAction, touchedPages: MutableSet<Int>): UndoAction? {
+        return when (action) {
+            is UndoAction.Added -> {
+                s.deleteAnnotation(action.annotation.pageIndex, action.annotation.objNum)
+                touchedPages.add(action.annotation.pageIndex)
+                action
+            }
+            is UndoAction.Deleted -> {
+                val a = action.annotation
+                val newId = s.addAnnotation(
+                    AnnotCreateRequest(
+                        pageIndex = a.pageIndex,
+                        type = a.type,
+                        rect = a.rect,
+                        colorRgb = a.colorRgb,
+                        opacity = if (a.type.isHighlighter) 1f else a.opacity,
+                        borderWidth = a.borderWidth,
+                        fontSize = a.fontSize,
+                        contents = a.contents,
+                        author = a.author,
+                        quadRects = a.quadRects,
+                        inkStrokes = a.inkStrokes,
+                        fillColorRgb = a.fillColorRgb,
+                        borderColorRgb = a.borderColorRgb,
+                        alignment = a.alignment,
+                        lineStart = a.lineStart,
+                        lineEnd = a.lineEnd,
+                        inReplyToObjNum = a.inReplyToObjNum,
+                        eraseMaskStrokes = a.eraseMaskStrokes,
+                    ),
+                )
+                touchedPages.add(a.pageIndex)
+                newId?.let { UndoAction.Deleted(a.copy(objNum = it)) }
+            }
+            is UndoAction.Updated -> {
+                val b = action.before
+                s.updateAnnotation(
+                    AnnotUpdateRequest(
+                        pageIndex = b.pageIndex,
+                        objNum = b.objNum,
+                        colorRgb = b.colorRgb,
+                        opacity = if (b.type.isHighlighter) 1f else b.opacity,
+                        borderWidth = b.borderWidth,
+                        fontSize = b.fontSize,
+                        contents = b.contents,
+                        fillColorRgb = b.fillColorRgb,
+                        borderColorRgb = b.borderColorRgb,
+                        alignment = b.alignment,
+                        rect = b.rect,
+                        lineStart = b.lineStart,
+                        lineEnd = b.lineEnd,
+                        inkStrokes = b.inkStrokes.takeIf { it.isNotEmpty() },
+                        quadRects = b.quadRects.takeIf { it.isNotEmpty() },
+                        eraseMaskStrokes = b.eraseMaskStrokes,
+                    ),
+                )
+                touchedPages.add(b.pageIndex)
+                action
+            }
+            is UndoAction.Batch -> {
+                val inverse = mutableListOf<UndoAction>()
+                for (sub in action.actions.asReversed()) {
+                    executeUndoAction(s, sub, touchedPages)?.let { inverse.add(it) }
+                }
+                if (inverse.isNotEmpty()) UndoAction.Batch(inverse.asReversed()) else null
+            }
+        }
+    }
+
+    private suspend fun executeRedoAction(s: PdfDocumentSession, action: UndoAction, touchedPages: MutableSet<Int>): UndoAction? {
+        return when (action) {
+            is UndoAction.Added -> {
+                val a = action.annotation
+                val newId = s.addAnnotation(
+                    AnnotCreateRequest(
+                        pageIndex = a.pageIndex,
+                        type = a.type,
+                        rect = a.rect,
+                        colorRgb = a.colorRgb,
+                        opacity = if (a.type.isHighlighter) 1f else a.opacity,
+                        borderWidth = a.borderWidth,
+                        fontSize = a.fontSize,
+                        contents = a.contents,
+                        author = a.author,
+                        quadRects = a.quadRects,
+                        inkStrokes = a.inkStrokes,
+                        fillColorRgb = a.fillColorRgb,
+                        borderColorRgb = a.borderColorRgb,
+                        alignment = a.alignment,
+                        lineStart = a.lineStart,
+                        lineEnd = a.lineEnd,
+                        inReplyToObjNum = a.inReplyToObjNum,
+                        eraseMaskStrokes = a.eraseMaskStrokes,
+                    ),
+                )
+                touchedPages.add(a.pageIndex)
+                newId?.let { UndoAction.Added(a.copy(objNum = it)) }
+            }
+            is UndoAction.Deleted -> {
+                s.deleteAnnotation(action.annotation.pageIndex, action.annotation.objNum)
+                touchedPages.add(action.annotation.pageIndex)
+                action
+            }
+            is UndoAction.Updated -> {
+                val af = action.after
+                s.updateAnnotation(
+                    AnnotUpdateRequest(
+                        pageIndex = af.pageIndex,
+                        objNum = af.objNum,
+                        colorRgb = af.colorRgb,
+                        opacity = if (af.type.isHighlighter) 1f else af.opacity,
+                        borderWidth = af.borderWidth,
+                        fontSize = af.fontSize,
+                        contents = af.contents,
+                        fillColorRgb = af.fillColorRgb,
+                        borderColorRgb = af.borderColorRgb,
+                        alignment = af.alignment,
+                        rect = af.rect,
+                        lineStart = af.lineStart,
+                        lineEnd = af.lineEnd,
+                        inkStrokes = af.inkStrokes.takeIf { it.isNotEmpty() },
+                        quadRects = af.quadRects.takeIf { it.isNotEmpty() },
+                        eraseMaskStrokes = af.eraseMaskStrokes,
+                    ),
+                )
+                touchedPages.add(af.pageIndex)
+                action
+            }
+            is UndoAction.Batch -> {
+                val inverse = mutableListOf<UndoAction>()
+                for (sub in action.actions) {
+                    executeRedoAction(s, sub, touchedPages)?.let { inverse.add(it) }
+                }
+                if (inverse.isNotEmpty()) UndoAction.Batch(inverse) else null
             }
         }
     }
 
     fun undo() {
         val s = session ?: return
+        if (_uiState.value.annotateMode && undoStack.size <= annotateSessionStartUndoDepth) return
         val action = undoStack.removeLastOrNull() ?: return
-        viewModelScope.launch {
-            when (action) {
-                is UndoAction.Added -> {
-                    s.deleteAnnotation(action.annotation.pageIndex, action.annotation.objNum)
-                    redoStack.addLast(action)
-                    refreshPageAnnotations(action.annotation.pageIndex)
-                }
-                is UndoAction.Deleted -> {
-                    val a = action.annotation
-                    val newId = s.addAnnotation(
-                        AnnotCreateRequest(
-                            pageIndex = a.pageIndex,
-                            type = a.type,
-                            rect = a.rect,
-                            colorRgb = a.colorRgb,
-                            opacity = a.opacity,
-                            borderWidth = a.borderWidth,
-                            fontSize = a.fontSize,
-                            contents = a.contents,
-                            quadRects = a.quadRects,
-                            inkStrokes = a.inkStrokes,
-                        ),
-                    )
-                    if (newId != null) {
-                        redoStack.addLast(UndoAction.Deleted(a.copy(objNum = newId)))
-                    }
-                    refreshPageAnnotations(a.pageIndex)
-                }
-                is UndoAction.Updated -> {
-                    val b = action.before
-                    s.updateAnnotation(b.pageIndex, b.objNum, b.colorRgb, b.opacity, b.fontSize, b.contents)
-                    redoStack.addLast(action)
-                    refreshPageAnnotations(b.pageIndex)
-                }
-            }
+        trackAnnotJob {
+            val touchedPages = mutableSetOf<Int>()
+            executeUndoAction(s, action, touchedPages)?.let { redoStack.addLast(it) }
+            touchedPages.forEach { refreshPageAnnotations(it) }
             scheduleAutoSave()
         }
     }
@@ -642,67 +1319,65 @@ class ReaderViewModel @Inject constructor(
     fun redo() {
         val s = session ?: return
         val action = redoStack.removeLastOrNull() ?: return
-        viewModelScope.launch {
-            when (action) {
-                is UndoAction.Added -> {
-                    val a = action.annotation
-                    val newId = s.addAnnotation(
-                        AnnotCreateRequest(
-                            pageIndex = a.pageIndex,
-                            type = a.type,
-                            rect = a.rect,
-                            colorRgb = a.colorRgb,
-                            opacity = a.opacity,
-                            borderWidth = a.borderWidth,
-                            fontSize = a.fontSize,
-                            contents = a.contents,
-                            quadRects = a.quadRects,
-                            inkStrokes = a.inkStrokes,
-                        ),
-                    )
-                    if (newId != null) {
-                        undoStack.addLast(UndoAction.Added(a.copy(objNum = newId)))
-                    }
-                    refreshPageAnnotations(a.pageIndex)
-                }
-                is UndoAction.Deleted -> {
-                    s.deleteAnnotation(action.annotation.pageIndex, action.annotation.objNum)
-                    undoStack.addLast(action)
-                    refreshPageAnnotations(action.annotation.pageIndex)
-                }
-                is UndoAction.Updated -> {
-                    val af = action.after
-                    s.updateAnnotation(af.pageIndex, af.objNum, af.colorRgb, af.opacity, af.fontSize, af.contents)
-                    undoStack.addLast(action)
-                    refreshPageAnnotations(af.pageIndex)
-                }
-            }
+        trackAnnotJob {
+            val touchedPages = mutableSetOf<Int>()
+            executeRedoAction(s, action, touchedPages)?.let { undoStack.addLast(it) }
+            touchedPages.forEach { refreshPageAnnotations(it) }
             scheduleAutoSave()
         }
     }
 
-    private suspend fun refreshPageAnnotations(pageIndex: Int) {
+    private suspend fun refreshPageAnnotations(
+        pageIndex: Int,
+        selectObjNum: Int? = null,
+        resolveOverlayId: Long? = null,
+    ) {
         val s = session ?: return
         val pageAnnots = runCatching { s.getAnnotations(pageIndex) }.getOrDefault(emptyList())
         val updatedAll = _uiState.value.allAnnotations.filter { it.pageIndex != pageIndex } + pageAnnots
         val sortedAll = updatedAll.sortedWith(compareBy({ it.pageIndex }, { it.objNum }))
-        bitmapCache.evictAll()
+        evictPageFromBitmapCache(pageIndex)
+        val updatedSelected = selectObjNum?.let { num ->
+            sortedAll.firstOrNull { it.pageIndex == pageIndex && it.objNum == num && !it.isReply }
+        } ?: _uiState.value.selectedAnnotation?.let { sel ->
+            sortedAll.firstOrNull { it.pageIndex == sel.pageIndex && it.objNum == sel.objNum && !it.isReply }
+        }
         _uiState.update {
+            val nextRev = (it.pageRevisions[pageIndex] ?: 0) + 1
+            val nextPending = if (resolveOverlayId != null) {
+                val curList = it.pendingOverlaysByPage[pageIndex].orEmpty()
+                val updatedList = curList.map { ov ->
+                    if (ov.id == resolveOverlayId) ov.copy(targetRevision = nextRev) else ov
+                }
+                it.pendingOverlaysByPage + (pageIndex to updatedList)
+            } else {
+                it.pendingOverlaysByPage
+            }
             it.copy(
                 allAnnotations = sortedAll,
                 annotationsByPage = sortedAll.groupBy { a -> a.pageIndex },
-                pageRevisions = it.pageRevisions + (pageIndex to ((it.pageRevisions[pageIndex] ?: 0) + 1)),
-                canUndo = undoStack.isNotEmpty(),
+                pendingOverlaysByPage = nextPending,
+                selectedAnnotation = updatedSelected,
+                pageRevisions = it.pageRevisions + (pageIndex to nextRev),
+                canUndo = if (it.annotateMode) undoStack.size > annotateSessionStartUndoDepth else undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
             )
         }
-        if (pageIndex == 0) {
-            refreshBookCover()
+        // Only invalidate cached clean bitmap when no pending move overlay is still using it.
+        val hasActivePendingReplace = _uiState.value.pendingOverlaysByPage[pageIndex].orEmpty()
+            .any { it.replacesObjNum != null }
+        if (!hasActivePendingReplace) {
+            cleanBitmapEntry?.let { (key, _) ->
+                if (key.startsWith("${pageIndex}_")) cleanBitmapEntry = null
+            }
         }
+        if (pageIndex == 0) refreshBookCover()
     }
 
     private fun scheduleAutoSave() {
         hasUnsavedChanges = true
+        // Never auto-write edits made inside annotate mode until the user explicitly taps Save.
+        if (_uiState.value.annotateMode) return
         autoSaveJob?.cancel()
         autoSaveJob = viewModelScope.launch {
             delay(1800)
@@ -710,8 +1385,9 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
-    fun flushSave() {
+    fun flushSave(force: Boolean = false) {
         val s = session ?: return
+        if (!force && _uiState.value.annotateMode) return
         if (!hasUnsavedChanges) return
         viewModelScope.launch {
             _uiState.update { it.copy(saveStatus = SaveStatus.Saving) }
@@ -760,6 +1436,7 @@ class ReaderViewModel @Inject constructor(
         prefetchJob?.cancel()
         coverRefreshJob?.cancel()
         bitmapCache.evictAll()
+        cleanBitmapEntry = null
         session?.close()
         session = null
         super.onCleared()

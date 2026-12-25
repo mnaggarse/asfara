@@ -4,50 +4,94 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mnaggarse.kotoby.core.model.AnnotTool
 import com.mnaggarse.kotoby.core.model.AnnotationType
 import com.mnaggarse.kotoby.core.model.NormalizedPoint
 import com.mnaggarse.kotoby.core.model.NormalizedRect
 import com.mnaggarse.kotoby.core.model.PageDimensions
 import com.mnaggarse.kotoby.core.model.PdfAnnotation
+import com.mnaggarse.kotoby.core.model.TextAlignment
 import com.mnaggarse.kotoby.core.model.TextHitbox
+import com.mnaggarse.kotoby.core.model.ToolStyle
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
 
 data class PendingTextSelection(
     val pageIndex: Int,
     val text: String,
     val quadRects: List<NormalizedRect>,
     val bounds: NormalizedRect,
+    val startIndex: Int = -1,
+    val endIndex: Int = -1,
+    val startHandle: NormalizedPoint? = null,
+    val endHandle: NormalizedPoint? = null,
+)
+
+private data class NormalPageSnapshot(
+    val bitmap: Bitmap,
+    val revision: Int,
+)
+
+private data class CleanPageSnapshot(
+    val objNum: Int,
+    val widthPx: Int,
+    val cropRect: NormalizedRect,
+    val renderEpoch: Int,
+    val bitmap: Bitmap,
 )
 
 @Composable
@@ -60,23 +104,43 @@ fun ReaderPageView(
     pageRevision: Int,
     placeholderBgColor: Color,
     activeTool: AnnotTool,
-    selectedColorRgb: Int,
-    inkStrokeWidth: Float,
+    activeStyle: ToolStyle,
+    eraserRadiusPt: Float,
     annotations: List<PdfAnnotation>,
-    renderBitmap: suspend (Int, Int) -> Bitmap?,
+    pendingOverlays: List<PendingPageOverlay>,
+    selectedAnnotation: PdfAnnotation?,
+    activeTextSelection: PendingTextSelection?,
+    hiddenAnnotObjNum: Int?,
+    inlineEditAnnotObjNum: Int?,
+    getCachedCleanBitmap: (Int, Int, Int) -> Bitmap?,
+    fetchCleanBitmap: suspend (Int, Int, Int) -> Bitmap?,
+    renderBitmap: suspend (Int, Int, Int?) -> Bitmap?,
+    onPageRevisionRendered: (Int, Int) -> Unit,
     loadHitboxes: suspend (Int) -> List<TextHitbox>,
     onToggleBars: () -> Unit,
+    onSelectAnnotation: (PdfAnnotation?) -> Unit,
+    onStartDraggingAnnot: (Int) -> Unit,
+    onCommitMoveResize: (PdfAnnotation, NormalizedRect, NormalizedPoint?, NormalizedPoint?, List<List<NormalizedPoint>>?) -> Unit,
     onTapPlaceNote: (Int, NormalizedPoint) -> Unit,
     onTapPlaceFreeText: (Int, NormalizedPoint) -> Unit,
-    onTapAnnotation: (PdfAnnotation) -> Unit,
-    onEraseAnnotation: (PdfAnnotation) -> Unit,
+    onErasePath: (Int, List<NormalizedPoint>, Float, Float) -> Unit,
     onCommitMarkup: (Int, AnnotationType, List<NormalizedRect>, NormalizedRect, String) -> Unit,
     onTextSelected: (PendingTextSelection) -> Unit,
+    onApplySelectionMarkup: (PendingTextSelection, AnnotationType) -> Unit,
+    onCopySelection: (String) -> Unit,
+    onShareSelection: (String) -> Unit,
+    onDismissSelection: () -> Unit,
     onCommitInk: (Int, List<NormalizedPoint>, NormalizedRect) -> Unit,
+    onCommitShape: (Int, AnnotationType, NormalizedRect, NormalizedPoint?, NormalizedPoint?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    val textMeasurer = rememberTextMeasurer()
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val handleFill = MaterialTheme.colorScheme.surfaceContainerLowest
+    val eraserTrailColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f)
 
     val effectiveRatio = remember(dims, cropRect) {
         val w = (dims.widthPt * cropRect.width).coerceAtLeast(1f)
@@ -85,7 +149,61 @@ fun ReaderPageView(
     }
 
     val liveInkPoints = remember(pageIndex) { mutableStateListOf<NormalizedPoint>() }
+    val liveEraserPoints = remember(pageIndex) { mutableStateListOf<NormalizedPoint>() }
     var dragPreviewRects by remember(pageIndex) { mutableStateOf<List<NormalizedRect>>(emptyList()) }
+    var isDraggingSelectionHandle by remember(pageIndex) { mutableStateOf(false) }
+    var liveShapeStart by remember(pageIndex) { mutableStateOf<NormalizedPoint?>(null) }
+    var liveShapeEnd by remember(pageIndex) { mutableStateOf<NormalizedPoint?>(null) }
+
+    // Draft transform state while dragging/resizing the selected annotation at 60fps
+    var draftRect by remember(pageIndex) { mutableStateOf<NormalizedRect?>(null) }
+    var draftLineStart by remember(pageIndex) { mutableStateOf<NormalizedPoint?>(null) }
+    var draftLineEnd by remember(pageIndex) { mutableStateOf<NormalizedPoint?>(null) }
+    var draftStrokes by remember(pageIndex) { mutableStateOf<List<List<NormalizedPoint>>?>(null) }
+
+    var normalSnapshot by remember(pageIndex) { mutableStateOf<NormalPageSnapshot?>(null) }
+    var cleanSnapshot by remember(pageIndex) { mutableStateOf<CleanPageSnapshot?>(null) }
+    val displayedRev = normalSnapshot?.revision ?: -1
+
+    val selectedOnThisPage = selectedAnnotation?.takeIf { it.pageIndex == pageIndex }
+    val unrenderedOverlays = pendingOverlays.filter { displayedRev < it.targetRevision }
+    val pendingReplaceOverlay = unrenderedOverlays.lastOrNull { it.replacesObjNum != null }
+    val activeHiddenObj = when {
+        inlineEditAnnotObjNum != null && annotations.any { it.objNum == inlineEditAnnotObjNum } -> inlineEditAnnotObjNum
+        hiddenAnnotObjNum != null && annotations.any { it.objNum == hiddenAnnotObjNum } -> hiddenAnnotObjNum
+        pendingReplaceOverlay != null -> pendingReplaceOverlay.replacesObjNum
+        else -> null
+    }
+    // Prefetch the clean bitmap the instant an annotation is selected so dragging starts with 0ms ghosting.
+    val cleanPrefetchObj = activeHiddenObj ?: selectedOnThisPage?.takeIf { activeTool == AnnotTool.NONE }?.objNum
+
+    val latestSelected by rememberUpdatedState(selectedOnThisPage)
+    val latestAnnotations by rememberUpdatedState(annotations)
+    val latestCrop by rememberUpdatedState(cropRect)
+    val latestDims by rememberUpdatedState(dims)
+    val latestEraserRadius by rememberUpdatedState(eraserRadiusPt)
+    val latestOnRevisionRendered by rememberUpdatedState(onPageRevisionRendered)
+    val latestOnToggleBars by rememberUpdatedState(onToggleBars)
+    val latestOnSelectAnnotation by rememberUpdatedState(onSelectAnnotation)
+    val latestOnStartDraggingAnnot by rememberUpdatedState(onStartDraggingAnnot)
+    val latestOnCommitMoveResize by rememberUpdatedState(onCommitMoveResize)
+    val latestOnTapPlaceNote by rememberUpdatedState(onTapPlaceNote)
+    val latestOnTapPlaceFreeText by rememberUpdatedState(onTapPlaceFreeText)
+    val latestOnErasePath by rememberUpdatedState(onErasePath)
+    val latestOnCommitMarkup by rememberUpdatedState(onCommitMarkup)
+    val latestOnTextSelected by rememberUpdatedState(onTextSelected)
+    val latestOnDismissSelection by rememberUpdatedState(onDismissSelection)
+    val latestActiveTextSelection by rememberUpdatedState(activeTextSelection)
+    val latestActiveTool by rememberUpdatedState(activeTool)
+    val latestOnCommitInk by rememberUpdatedState(onCommitInk)
+    val latestOnCommitShape by rememberUpdatedState(onCommitShape)
+
+    LaunchedEffect(selectedOnThisPage?.objNum) {
+        draftRect = null
+        draftLineStart = null
+        draftLineEnd = null
+        draftStrokes = null
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -96,17 +214,41 @@ fun ReaderPageView(
     ) {
         val targetWidthPx = with(density) { maxWidth.roundToPx() }.coerceIn(320, 1800)
 
-        val bitmap by produceState<Bitmap?>(
-            initialValue = null,
-            key1 = pageIndex,
-            key2 = "${isCropReady}_${targetWidthPx}_${cropRect.left}_${cropRect.top}_${cropRect.right}_${cropRect.bottom}_${renderEpoch}_$pageRevision",
-        ) {
+        // Normal finalized PDF bitmap loader (updates bitmap + rendered revision atomically).
+        LaunchedEffect(pageIndex, isCropReady, targetWidthPx, cropRect, renderEpoch, pageRevision) {
             if (isCropReady) {
-                value = renderBitmap(pageIndex, targetWidthPx)
+                val requestedRev = pageRevision
+                val rendered = renderBitmap(pageIndex, targetWidthPx, null)
+                if (rendered != null) {
+                    normalSnapshot = NormalPageSnapshot(bitmap = rendered, revision = requestedRev)
+                    latestOnRevisionRendered(pageIndex, requestedRev)
+                }
             }
         }
 
-        val currentBmp = bitmap
+        // Background clean bitmap prefetch (intentionally unkeyed on pageRevision so pending moves never drop it mid-flight).
+        LaunchedEffect(pageIndex, isCropReady, cleanPrefetchObj, targetWidthPx, cropRect, renderEpoch) {
+            val obj = cleanPrefetchObj
+            if (!isCropReady || obj == null) return@LaunchedEffect
+            val cached = getCachedCleanBitmap(pageIndex, obj, targetWidthPx)
+            if (cached != null && !cached.isRecycled) {
+                cleanSnapshot = CleanPageSnapshot(obj, targetWidthPx, cropRect, renderEpoch, cached)
+                return@LaunchedEffect
+            }
+            val rendered = fetchCleanBitmap(pageIndex, obj, targetWidthPx)
+            if (rendered != null && !rendered.isRecycled) {
+                cleanSnapshot = CleanPageSnapshot(obj, targetWidthPx, cropRect, renderEpoch, rendered)
+            }
+        }
+
+        val syncCachedClean = activeHiddenObj?.let { getCachedCleanBitmap(pageIndex, it, targetWidthPx) }
+        val activeCleanBitmap = activeHiddenObj?.let { obj ->
+            syncCachedClean?.takeIf { !it.isRecycled } ?: cleanSnapshot?.takeIf {
+                it.objNum == obj && it.widthPx == targetWidthPx && it.cropRect == cropRect && it.renderEpoch == renderEpoch && !it.bitmap.isRecycled
+            }?.bitmap
+        }
+        val isShowingClean = activeHiddenObj != null && activeCleanBitmap != null
+        val currentBmp = if (isShowingClean) activeCleanBitmap else normalSnapshot?.bitmap
         if (currentBmp != null && !currentBmp.isRecycled) {
             Image(
                 bitmap = currentBmp.asImageBitmap(),
@@ -116,178 +258,999 @@ fun ReaderPageView(
             )
         }
 
-        // Interaction & live preview overlay layer
         val overlayModifier = Modifier
             .fillMaxSize()
-            .pointerInput(pageIndex, activeTool, annotations, cropRect) {
+            .pointerInput(pageIndex, cropRect) {
+                val handleTolPx = with(density) { 40.dp.toPx() }
+                val bulbOffsetY = with(density) { 10.dp.toPx() }
+                val lineHalfLiftPx = with(density) { 8.dp.toPx() }
+
+                awaitEachGesture {
+                    // Intercept on Initial pass so handles beat detectTapGestures, long-press, scroll, and pager.
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    if (latestActiveTool != AnnotTool.NONE) return@awaitEachGesture
+                    val sel = latestActiveTextSelection ?: return@awaitEachGesture
+                    val sh = sel.startHandle ?: return@awaitEachGesture
+                    val eh = sel.endHandle ?: return@awaitEachGesture
+                    val c = latestCrop
+
+                    fun anchorPx(p: NormalizedPoint) = Offset(
+                        ((p.x - c.left) / c.width) * size.width,
+                        ((p.y - c.top) / c.height) * size.height,
+                    )
+
+                    fun handleDist(anchor: NormalizedPoint): Float {
+                        val aPx = anchorPx(anchor)
+                        val bPx = Offset(aPx.x, aPx.y + bulbOffsetY)
+                        return min(
+                            hypot(down.position.x - aPx.x, down.position.y - aPx.y),
+                            hypot(down.position.x - bPx.x, down.position.y - bPx.y),
+                        )
+                    }
+
+                    val dStart = handleDist(sh)
+                    val dEnd = handleDist(eh)
+                    val draggingStart = when {
+                        dStart <= handleTolPx && dStart <= dEnd -> true
+                        dEnd <= handleTolPx -> false
+                        else -> return@awaitEachGesture
+                    }
+
+                    down.consume()
+                    isDraggingSelectionHandle = true
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val startAnchorPx = anchorPx(if (draggingStart) sh else eh)
+                    val grabOffsetY = down.position.y - (startAnchorPx.y - lineHalfLiftPx)
+                    var cachedBoxes: List<TextHitbox> = emptyList()
+                    val loadJob = scope.launch { cachedBoxes = loadHitboxes(pageIndex) }
+                    val fixedIdx = if (draggingStart) sel.endIndex else sel.startIndex
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            change.consume()
+                            if (!change.pressed) break
+                            if (cachedBoxes.isNotEmpty() && fixedIdx >= 0) {
+                                val cNow = latestCrop
+                                val nx = (cNow.left + (change.position.x / size.width) * cNow.width).coerceIn(0f, 1f)
+                                val ny = (cNow.top + ((change.position.y - grabOffsetY) / size.height) * cNow.height).coerceIn(0f, 1f)
+                                val movedIdx = findNearestHitboxIndex(cachedBoxes, NormalizedPoint(nx, ny))
+                                if (movedIdx >= 0) {
+                                    val updated = buildPendingSelection(pageIndex, cachedBoxes, min(fixedIdx, movedIdx)..max(fixedIdx, movedIdx))
+                                    if (updated != null) latestOnTextSelected(updated)
+                                }
+                            }
+                        }
+                    } finally {
+                        loadJob.cancel()
+                        isDraggingSelectionHandle = false
+                    }
+                }
+            }
+            .pointerInput(pageIndex, activeTool, cropRect) {
                 detectTapGestures(
                     onTap = { offset ->
-                        val nx = cropRect.left + (offset.x / size.width.toFloat()) * cropRect.width
-                        val ny = cropRect.top + (offset.y / size.height.toFloat()) * cropRect.height
-                        val pt = NormalizedPoint(nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f))
+                        val c = latestCrop
+                        val nx = (c.left + (offset.x / size.width.toFloat()) * c.width).coerceIn(0f, 1f)
+                        val ny = (c.top + (offset.y / size.height.toFloat()) * c.height).coerceIn(0f, 1f)
+                        val pt = NormalizedPoint(nx, ny)
                         when (activeTool) {
-                            AnnotTool.STICKY_NOTE -> onTapPlaceNote(pageIndex, pt)
-                            AnnotTool.FREE_TEXT -> onTapPlaceFreeText(pageIndex, pt)
+                            AnnotTool.STICKY_NOTE -> latestOnTapPlaceNote(pageIndex, pt)
+                            AnnotTool.FREE_TEXT -> latestOnTapPlaceFreeText(pageIndex, pt)
                             AnnotTool.ERASER -> {
-                                val hit = annotations.lastOrNull { it.rect.contains(nx, ny, slop = 0.025f) }
-                                if (hit != null) onEraseAnnotation(hit)
+                                val visW = (latestDims.widthPt * c.width).coerceAtLeast(1f)
+                                val visH = (latestDims.heightPt * c.height).coerceAtLeast(1f)
+                                val rx = (latestEraserRadius / visW) * c.width
+                                val ry = (latestEraserRadius / visH) * c.height
+                                latestOnErasePath(pageIndex, listOf(pt), rx, ry)
                             }
                             AnnotTool.NONE -> {
-                                val hit = annotations.lastOrNull { it.rect.contains(nx, ny, slop = 0.02f) }
-                                if (hit != null) onTapAnnotation(hit) else onToggleBars()
+                                if (latestActiveTextSelection != null) {
+                                    latestOnDismissSelection()
+                                } else {
+                                    val hit = latestAnnotations
+                                        .filter { !it.isReply }
+                                        .lastOrNull { AnnotationGeometry.pointHitsAnnotation(it, nx, ny) }
+                                    if (hit != null) {
+                                        latestOnSelectAnnotation(hit)
+                                    } else if (latestSelected != null) {
+                                        latestOnSelectAnnotation(null)
+                                    } else {
+                                        latestOnToggleBars()
+                                    }
+                                }
                             }
-                            else -> Unit
+                            else -> {
+                                // Allow selecting existing annotation quickly even in annotate mode if tapped away
+                                val hit = latestAnnotations
+                                    .filter { !it.isReply }
+                                    .lastOrNull { AnnotationGeometry.pointHitsAnnotation(it, nx, ny) }
+                                if (hit != null) latestOnSelectAnnotation(hit)
+                                else if (latestSelected != null) latestOnSelectAnnotation(null)
+                            }
                         }
                     },
                 )
             }
             .then(
-                if (activeTool == AnnotTool.INK || activeTool == AnnotTool.INK_HIGHLIGHT) {
-                    Modifier.pointerInput(pageIndex, activeTool, cropRect, selectedColorRgb, inkStrokeWidth) {
-                        detectDragGestures(
-                            onDragStart = { start ->
-                                liveInkPoints.clear()
-                                liveInkPoints.add(
-                                    NormalizedPoint(
-                                        (cropRect.left + (start.x / size.width) * cropRect.width).coerceIn(0f, 1f),
-                                        (cropRect.top + (start.y / size.height) * cropRect.height).coerceIn(0f, 1f),
-                                    ),
-                                )
-                            },
-                            onDrag = { change, _ ->
-                                change.consume()
-                                val p = change.position
-                                liveInkPoints.add(
-                                    NormalizedPoint(
-                                        (cropRect.left + (p.x / size.width) * cropRect.width).coerceIn(0f, 1f),
-                                        (cropRect.top + (p.y / size.height) * cropRect.height).coerceIn(0f, 1f),
-                                    ),
-                                )
-                            },
-                            onDragEnd = {
-                                val pts = liveInkPoints.toList()
-                                liveInkPoints.clear()
-                                if (pts.isNotEmpty()) {
-                                    val minX = pts.minOf { it.x }
-                                    val maxX = pts.maxOf { it.x }
-                                    val minY = pts.minOf { it.y }
-                                    val maxY = pts.maxOf { it.y }
-                                    onCommitInk(pageIndex, pts, NormalizedRect(minX, minY, maxX, maxY))
-                                }
-                            },
-                            onDragCancel = { liveInkPoints.clear() },
-                        )
-                    }
-                } else if (
-                    activeTool == AnnotTool.SELECT_TEXT ||
-                    activeTool == AnnotTool.HIGHLIGHT ||
-                    activeTool == AnnotTool.UNDERLINE ||
-                    activeTool == AnnotTool.STRIKEOUT
-                ) {
-                    Modifier.pointerInput(pageIndex, activeTool, cropRect, selectedColorRgb) {
-                        var startPt: NormalizedPoint? = null
-                        var cachedBoxes: List<TextHitbox> = emptyList()
-                        detectDragGestures(
-                            onDragStart = { offset ->
-                                val nx = (cropRect.left + (offset.x / size.width) * cropRect.width).coerceIn(0f, 1f)
-                                val ny = (cropRect.top + (offset.y / size.height) * cropRect.height).coerceIn(0f, 1f)
-                                startPt = NormalizedPoint(nx, ny)
-                                scope.launch {
-                                    cachedBoxes = loadHitboxes(pageIndex)
-                                }
-                            },
-                            onDrag = { change, _ ->
-                                change.consume()
-                                val s = startPt ?: return@detectDragGestures
-                                val cur = change.position
-                                val ex = (cropRect.left + (cur.x / size.width) * cropRect.width).coerceIn(0f, 1f)
-                                val ey = (cropRect.top + (cur.y / size.height) * cropRect.height).coerceIn(0f, 1f)
-                                val boxRect = NormalizedRect(minOf(s.x, ex), minOf(s.y, ey), maxOf(s.x, ex), maxOf(s.y, ey))
-                                dragPreviewRects = if (cachedBoxes.isNotEmpty()) {
-                                    mergeHitboxesToLines(cachedBoxes.filter { it.rect.intersect(boxRect) != null }).first
-                                } else {
-                                    listOf(boxRect)
-                                }
-                            },
-                            onDragEnd = {
-                                val s = startPt
-                                startPt = null
-                                val rects = dragPreviewRects
-                                dragPreviewRects = emptyList()
-                                if (s != null && rects.isNotEmpty()) {
-                                    val selectedText = if (cachedBoxes.isNotEmpty()) {
-                                        val union = unionRect(rects)
-                                        mergeHitboxesToLines(cachedBoxes.filter { it.rect.intersect(union) != null }).second
-                                    } else ""
-                                    val bounds = unionRect(rects)
-                                    when (activeTool) {
-                                        AnnotTool.HIGHLIGHT -> onCommitMarkup(pageIndex, AnnotationType.HIGHLIGHT, rects, bounds, selectedText)
-                                        AnnotTool.UNDERLINE -> onCommitMarkup(pageIndex, AnnotationType.UNDERLINE, rects, bounds, selectedText)
-                                        AnnotTool.STRIKEOUT -> onCommitMarkup(pageIndex, AnnotationType.STRIKEOUT, rects, bounds, selectedText)
-                                        AnnotTool.SELECT_TEXT -> onTextSelected(PendingTextSelection(pageIndex, selectedText, rects, bounds))
-                                        else -> Unit
+                when {
+                    // Direct move / resize drag on currently selected annotation (when no drawing tool blocks)
+                    selectedOnThisPage != null && activeTool == AnnotTool.NONE && !selectedOnThisPage.type.isTextMarkup -> {
+                        Modifier.pointerInput(pageIndex, selectedOnThisPage.objNum, cropRect) {
+                            var draggingHandle: ResizeHandle? = null
+                            var isMoving = false
+                            var lastPt: NormalizedPoint? = null
+                            var startSnapshot: PdfAnnotation? = null
+
+                            detectDragGestures(
+                                onDragStart = { start ->
+                                    val sel = latestSelected ?: return@detectDragGestures
+                                    val c = latestCrop
+                                    val nx = (c.left + (start.x / size.width) * c.width).coerceIn(0f, 1f)
+                                    val ny = (c.top + (start.y / size.height) * c.height).coerceIn(0f, 1f)
+                                    val handleTolPx = with(density) { 26.dp.toPx() }
+
+                                    fun toPx(p: NormalizedPoint) = Offset(
+                                        ((p.x - c.left) / c.width) * size.width,
+                                        ((p.y - c.top) / c.height) * size.height,
+                                    )
+
+                                    draggingHandle = when (sel.type) {
+                                        AnnotationType.LINE, AnnotationType.ARROW -> {
+                                            val ls = sel.lineStart ?: NormalizedPoint(sel.rect.left, sel.rect.top)
+                                            val le = sel.lineEnd ?: NormalizedPoint(sel.rect.right, sel.rect.bottom)
+                                            when {
+                                                hypot(start.x - toPx(ls).x, start.y - toPx(ls).y) <= handleTolPx -> ResizeHandle.LINE_START
+                                                hypot(start.x - toPx(le).x, start.y - toPx(le).y) <= handleTolPx -> ResizeHandle.LINE_END
+                                                else -> null
+                                            }
+                                        }
+                                        AnnotationType.STICKY_NOTE -> null
+                                        else -> {
+                                            val r = sel.rect
+                                            val tl = toPx(NormalizedPoint(r.left, r.top))
+                                            val tr = toPx(NormalizedPoint(r.right, r.top))
+                                            val bl = toPx(NormalizedPoint(r.left, r.bottom))
+                                            val br = toPx(NormalizedPoint(r.right, r.bottom))
+                                            when {
+                                                hypot(start.x - tl.x, start.y - tl.y) <= handleTolPx -> ResizeHandle.TOP_LEFT
+                                                hypot(start.x - tr.x, start.y - tr.y) <= handleTolPx -> ResizeHandle.TOP_RIGHT
+                                                hypot(start.x - bl.x, start.y - bl.y) <= handleTolPx -> ResizeHandle.BOTTOM_LEFT
+                                                hypot(start.x - br.x, start.y - br.y) <= handleTolPx -> ResizeHandle.BOTTOM_RIGHT
+                                                else -> null
+                                            }
+                                        }
                                     }
-                                }
-                            },
-                            onDragCancel = {
-                                startPt = null
-                                dragPreviewRects = emptyList()
-                            },
-                        )
+                                    if (draggingHandle != null || AnnotationGeometry.pointHitsAnnotation(sel, nx, ny, slop = 0.03f)) {
+                                        startSnapshot = sel
+                                        isMoving = draggingHandle == null
+                                        lastPt = NormalizedPoint(nx, ny)
+                                        draftRect = sel.rect
+                                        draftLineStart = sel.lineStart ?: NormalizedPoint(sel.rect.left, sel.rect.top)
+                                        draftLineEnd = sel.lineEnd ?: NormalizedPoint(sel.rect.right, sel.rect.bottom)
+                                        draftStrokes = sel.inkStrokes.takeIf { it.isNotEmpty() }
+                                        latestOnStartDraggingAnnot(sel.objNum)
+                                    } else {
+                                        startSnapshot = null
+                                    }
+                                },
+                                onDrag = { change, _ ->
+                                    val snap = startSnapshot ?: return@detectDragGestures
+                                    val prev = lastPt ?: return@detectDragGestures
+                                    change.consume()
+                                    val c = latestCrop
+                                    val nx = (c.left + (change.position.x / size.width) * c.width).coerceIn(0f, 1f)
+                                    val ny = (c.top + (change.position.y / size.height) * c.height).coerceIn(0f, 1f)
+                                    val dx = nx - prev.x
+                                    val dy = ny - prev.y
+                                    lastPt = NormalizedPoint(nx, ny)
+
+                                    val handle = draggingHandle
+                                    if (handle != null) {
+                                        when (snap.type) {
+                                            AnnotationType.LINE, AnnotationType.ARROW -> {
+                                                if (handle == ResizeHandle.LINE_START) {
+                                                    draftLineStart = NormalizedPoint(nx, ny)
+                                                } else if (handle == ResizeHandle.LINE_END) {
+                                                    draftLineEnd = NormalizedPoint(nx, ny)
+                                                }
+                                                val s0 = draftLineStart ?: NormalizedPoint(snap.rect.left, snap.rect.top)
+                                                val s1 = draftLineEnd ?: NormalizedPoint(snap.rect.right, snap.rect.bottom)
+                                                draftRect = NormalizedRect(min(s0.x, s1.x), min(s0.y, s1.y), max(s0.x, s1.x), max(s0.y, s1.y))
+                                            }
+                                            AnnotationType.INK, AnnotationType.INK_HIGHLIGHT -> {
+                                                val curRect = draftRect ?: snap.rect
+                                                val nextRect = AnnotationGeometry.resizeRect(curRect, handle, nx, ny)
+                                                draftStrokes?.let { st ->
+                                                    draftStrokes = AnnotationGeometry.resizeStrokes(st, curRect, nextRect)
+                                                }
+                                                draftRect = nextRect
+                                            }
+                                            else -> {
+                                                val curRect = draftRect ?: snap.rect
+                                                draftRect = AnnotationGeometry.resizeRect(curRect, handle, nx, ny)
+                                            }
+                                        }
+                                    } else if (isMoving) {
+                                        when (snap.type) {
+                                            AnnotationType.LINE, AnnotationType.ARROW -> {
+                                                val s0 = draftLineStart ?: NormalizedPoint(snap.rect.left, snap.rect.top)
+                                                val s1 = draftLineEnd ?: NormalizedPoint(snap.rect.right, snap.rect.bottom)
+                                                val (n0, n1) = AnnotationGeometry.moveLine(s0, s1, dx, dy)
+                                                draftLineStart = n0
+                                                draftLineEnd = n1
+                                                draftRect = NormalizedRect(min(n0.x, n1.x), min(n0.y, n1.y), max(n0.x, n1.x), max(n0.y, n1.y))
+                                            }
+                                            AnnotationType.INK, AnnotationType.INK_HIGHLIGHT -> {
+                                                val curRect = draftRect ?: snap.rect
+                                                draftRect = AnnotationGeometry.moveRect(curRect, dx, dy)
+                                                draftStrokes?.let { st ->
+                                                    draftStrokes = AnnotationGeometry.moveStrokes(st, dx, dy)
+                                                }
+                                            }
+                                            else -> {
+                                                val curRect = draftRect ?: snap.rect
+                                                draftRect = AnnotationGeometry.moveRect(curRect, dx, dy)
+                                            }
+                                        }
+                                    }
+                                },
+                                onDragEnd = {
+                                    val snap = startSnapshot
+                                    val finalRect = draftRect
+                                    val finalLs = draftLineStart
+                                    val finalLe = draftLineEnd
+                                    val finalStrokes = draftStrokes
+                                    startSnapshot = null
+                                    draggingHandle = null
+                                    isMoving = false
+                                    lastPt = null
+                                    if (snap != null && finalRect != null) {
+                                        latestOnCommitMoveResize(snap, finalRect, finalLs, finalLe, finalStrokes)
+                                    }
+                                    draftRect = null
+                                    draftLineStart = null
+                                    draftLineEnd = null
+                                    draftStrokes = null
+                                },
+                                onDragCancel = {
+                                    startSnapshot = null
+                                    draggingHandle = null
+                                    isMoving = false
+                                    lastPt = null
+                                    draftRect = null
+                                    draftLineStart = null
+                                    draftLineEnd = null
+                                    draftStrokes = null
+                                },
+                            )
+                        }
                     }
-                } else Modifier,
+                    activeTool == AnnotTool.INK || activeTool == AnnotTool.INK_HIGHLIGHT -> {
+                        Modifier.pointerInput(pageIndex, activeTool, cropRect) {
+                            detectDragGestures(
+                                onDragStart = { start ->
+                                    val c = latestCrop
+                                    liveInkPoints.clear()
+                                    liveInkPoints.add(
+                                        NormalizedPoint(
+                                            (c.left + (start.x / size.width) * c.width).coerceIn(0f, 1f),
+                                            (c.top + (start.y / size.height) * c.height).coerceIn(0f, 1f),
+                                        ),
+                                    )
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    val c = latestCrop
+                                    val p = change.position
+                                    val next = NormalizedPoint(
+                                        (c.left + (p.x / size.width) * c.width).coerceIn(0f, 1f),
+                                        (c.top + (p.y / size.height) * c.height).coerceIn(0f, 1f),
+                                    )
+                                    val prev = liveInkPoints.lastOrNull()
+                                    if (prev == null || hypot(next.x - prev.x, next.y - prev.y) > 0.002f) {
+                                        liveInkPoints.add(next)
+                                    }
+                                },
+                                onDragEnd = {
+                                    val pts = liveInkPoints.toList()
+                                    if (pts.isNotEmpty()) {
+                                        val minX = pts.minOf { it.x }
+                                        val maxX = pts.maxOf { it.x }
+                                        val minY = pts.minOf { it.y }
+                                        val maxY = pts.maxOf { it.y }
+                                        latestOnCommitInk(pageIndex, pts, NormalizedRect(minX, minY, maxX, maxY))
+                                    }
+                                    liveInkPoints.clear()
+                                },
+                                onDragCancel = { liveInkPoints.clear() },
+                            )
+                        }
+                    }
+                    activeTool.isShape -> {
+                        Modifier.pointerInput(pageIndex, activeTool, cropRect) {
+                            detectDragGestures(
+                                onDragStart = { start ->
+                                    val c = latestCrop
+                                    val pt = NormalizedPoint(
+                                        (c.left + (start.x / size.width) * c.width).coerceIn(0f, 1f),
+                                        (c.top + (start.y / size.height) * c.height).coerceIn(0f, 1f),
+                                    )
+                                    liveShapeStart = pt
+                                    liveShapeEnd = pt
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    val c = latestCrop
+                                    val p = change.position
+                                    liveShapeEnd = NormalizedPoint(
+                                        (c.left + (p.x / size.width) * c.width).coerceIn(0f, 1f),
+                                        (c.top + (p.y / size.height) * c.height).coerceIn(0f, 1f),
+                                    )
+                                },
+                                onDragEnd = {
+                                    val s = liveShapeStart
+                                    val e = liveShapeEnd
+                                    val type = activeTool.toAnnotationType()
+                                    if (s != null && e != null && type != null && hypot(e.x - s.x, e.y - s.y) > 0.01f) {
+                                        val bounds = NormalizedRect(min(s.x, e.x), min(s.y, e.y), max(s.x, e.x), max(s.y, e.y))
+                                        if (type.isLineLike) {
+                                            latestOnCommitShape(pageIndex, type, bounds, s, e)
+                                        } else {
+                                            latestOnCommitShape(pageIndex, type, bounds, null, null)
+                                        }
+                                    }
+                                    liveShapeStart = null
+                                    liveShapeEnd = null
+                                },
+                                onDragCancel = {
+                                    liveShapeStart = null
+                                    liveShapeEnd = null
+                                },
+                            )
+                        }
+                    }
+                    activeTool == AnnotTool.ERASER -> {
+                        Modifier.pointerInput(pageIndex, cropRect) {
+                            detectDragGestures(
+                                onDragStart = { start ->
+                                    val c = latestCrop
+                                    liveEraserPoints.clear()
+                                    liveEraserPoints.add(
+                                        NormalizedPoint(
+                                            (c.left + (start.x / size.width) * c.width).coerceIn(0f, 1f),
+                                            (c.top + (start.y / size.height) * c.height).coerceIn(0f, 1f),
+                                        ),
+                                    )
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    val c = latestCrop
+                                    val p = change.position
+                                    liveEraserPoints.add(
+                                        NormalizedPoint(
+                                            (c.left + (p.x / size.width) * c.width).coerceIn(0f, 1f),
+                                            (c.top + (p.y / size.height) * c.height).coerceIn(0f, 1f),
+                                        ),
+                                    )
+                                },
+                                onDragEnd = {
+                                    val pts = liveEraserPoints.toList()
+                                    liveEraserPoints.clear()
+                                    if (pts.isNotEmpty()) {
+                                        val c = latestCrop
+                                        val visW = (latestDims.widthPt * c.width).coerceAtLeast(1f)
+                                        val visH = (latestDims.heightPt * c.height).coerceAtLeast(1f)
+                                        val rx = (latestEraserRadius / visW) * c.width
+                                        val ry = (latestEraserRadius / visH) * c.height
+                                        latestOnErasePath(pageIndex, pts, rx, ry)
+                                    }
+                                },
+                                onDragCancel = { liveEraserPoints.clear() },
+                            )
+                        }
+                    }
+                    activeTool == AnnotTool.NONE && selectedOnThisPage == null -> {
+                        Modifier.pointerInput(pageIndex, cropRect) {
+                            var startIdx = -1
+                            var currentRange: IntRange? = null
+                            var cachedBoxes: List<TextHitbox> = emptyList()
+                            var loadJob: kotlinx.coroutines.Job? = null
+                            var isSelecting = false
+
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { offset ->
+                                    val c = latestCrop
+                                    val nx = (c.left + (offset.x / size.width) * c.width).coerceIn(0f, 1f)
+                                    val ny = (c.top + (offset.y / size.height) * c.height).coerceIn(0f, 1f)
+                                    val startPt = NormalizedPoint(nx, ny)
+                                    isSelecting = true
+                                    currentRange = null
+                                    startIdx = -1
+                                    dragPreviewRects = emptyList()
+                                    loadJob?.cancel()
+                                    loadJob = scope.launch {
+                                        cachedBoxes = loadHitboxes(pageIndex)
+                                        if (cachedBoxes.isEmpty() || !isSelecting) return@launch
+                                        val hitIdx = findNearestHitboxIndex(cachedBoxes, startPt)
+                                        if (hitIdx >= 0) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            startIdx = hitIdx
+                                            val wordRange = expandToWord(cachedBoxes, hitIdx)
+                                            currentRange = wordRange
+                                            dragPreviewRects = mergeHitboxesToLines(
+                                                cachedBoxes.slice(wordRange),
+                                            ).first
+                                        }
+                                    }
+                                },
+                                onDrag = { change, _ ->
+                                    if (!isSelecting) return@detectDragGesturesAfterLongPress
+                                    change.consume()
+                                    if (cachedBoxes.isEmpty() || startIdx < 0) return@detectDragGesturesAfterLongPress
+                                    val c = latestCrop
+                                    val cur = change.position
+                                    val ex = (c.left + (cur.x / size.width) * c.width).coerceIn(0f, 1f)
+                                    val ey = (c.top + (cur.y / size.height) * c.height).coerceIn(0f, 1f)
+                                    val endIdx = findNearestHitboxIndex(cachedBoxes, NormalizedPoint(ex, ey))
+                                    if (endIdx >= 0) {
+                                        val range = min(startIdx, endIdx)..max(startIdx, endIdx)
+                                        currentRange = range
+                                        dragPreviewRects = mergeHitboxesToLines(cachedBoxes.slice(range)).first
+                                    }
+                                },
+                                onDragEnd = {
+                                    isSelecting = false
+                                    val pendingLoad = loadJob
+                                    loadJob = null
+                                    scope.launch {
+                                        pendingLoad?.join()
+                                        val range = currentRange
+                                        val boxes = cachedBoxes
+                                        currentRange = null
+                                        startIdx = -1
+                                        if (range != null && boxes.isNotEmpty()) {
+                                            buildPendingSelection(pageIndex, boxes, range)?.let { sel ->
+                                                latestOnTextSelected(sel)
+                                            }
+                                        }
+                                        dragPreviewRects = emptyList()
+                                    }
+                                },
+                                onDragCancel = {
+                                    isSelecting = false
+                                    loadJob?.cancel()
+                                    loadJob = null
+                                    currentRange = null
+                                    startIdx = -1
+                                    dragPreviewRects = emptyList()
+                                },
+                            )
+                        }
+                    }
+                    else -> Modifier
+                },
             )
 
         Canvas(modifier = overlayModifier) {
             val w = size.width
             val h = size.height
+            val visibleWidthPt = (dims.widthPt * cropRect.width).coerceAtLeast(1f)
+            val ptToPx = w / visibleWidthPt
+
             fun toCanvas(nx: Float, ny: Float): Offset = Offset(
                 x = ((nx - cropRect.left) / cropRect.width) * w,
                 y = ((ny - cropRect.top) / cropRect.height) * h,
             )
 
-            // Live drag selection / markup preview
-            if (dragPreviewRects.isNotEmpty()) {
-                val isHighlightTool = activeTool == AnnotTool.HIGHLIGHT
-                val baseColor = Color(selectedColorRgb or 0xFF000000.toInt())
-                val previewColor = if (isHighlightTool) baseColor else baseColor.copy(alpha = 0.3f)
-                dragPreviewRects.forEach { r ->
-                    val tl = toCanvas(r.left, r.top)
-                    val br = toCanvas(r.right, r.bottom)
-                    drawRect(
-                        color = previewColor,
-                        topLeft = tl,
-                        size = Size((br.x - tl.x).coerceAtLeast(1f), (br.y - tl.y).coerceAtLeast(1f)),
-                        blendMode = if (isHighlightTool) BlendMode.Darken else BlendMode.SrcOver,
+            // Optimistic overlays for newly added or pending moved/edited annotations (zero flicker / zero blink).
+            unrenderedOverlays.forEach { overlay ->
+                val isReplace = overlay.replacesObjNum != null
+                if (!isReplace || (isShowingClean && overlay.replacesObjNum == activeHiddenObj && inlineEditAnnotObjNum != overlay.replacesObjNum)) {
+                    drawAnnotationVector(
+                        annot = overlay.annotation,
+                        toCanvas = ::toCanvas,
+                        ptToPx = ptToPx,
+                        textMeasurer = textMeasurer,
                     )
                 }
             }
 
-            // Live Ink / freehand highlighter preview (1:1 PDF-point width; 100% opacity Darken keeps overlap constant)
-            if (liveInkPoints.isNotEmpty()) {
-                val path = Path()
-                val first = toCanvas(liveInkPoints[0].x, liveInkPoints[0].y)
-                path.moveTo(first.x, first.y)
-                for (i in 1 until liveInkPoints.size) {
-                    val p = toCanvas(liveInkPoints[i].x, liveInkPoints[i].y)
-                    path.lineTo(p.x, p.y)
+            // Persistent highlight + draggable handles while text is selected
+            val selectionRects = activeTextSelection?.quadRects.orEmpty().ifEmpty { dragPreviewRects }
+            if (selectionRects.isNotEmpty()) {
+                selectionRects.forEach { r ->
+                    val tl = toCanvas(r.left, r.top)
+                    val br = toCanvas(r.right, r.bottom)
+                    drawRect(
+                        color = primaryColor.copy(alpha = 0.28f),
+                        topLeft = tl,
+                        size = Size((br.x - tl.x).coerceAtLeast(1f), (br.y - tl.y).coerceAtLeast(1f)),
+                    )
                 }
-                val visibleWidthPt = (dims.widthPt * cropRect.width).coerceAtLeast(1f)
-                val strokeWidthPx = (inkStrokeWidth * (w / visibleWidthPt)).coerceAtLeast(2f)
-                val isFreehandHighlighter = activeTool == AnnotTool.INK_HIGHLIGHT
-                drawPath(
-                    path = path,
-                    color = Color(selectedColorRgb or 0xFF000000.toInt()),
-                    style = Stroke(
-                        width = strokeWidthPx,
+            }
+            if (activeTool == AnnotTool.NONE && activeTextSelection != null) {
+                val stemW = 2.dp.toPx()
+                val bulbR = 7.5.dp.toPx()
+                val bulbDrop = 10.dp.toPx()
+                val ringW = 1.5.dp.toPx()
+                listOfNotNull(activeTextSelection.startHandle, activeTextSelection.endHandle).forEach { hp ->
+                    val anchor = toCanvas(hp.x, hp.y)
+                    val bulbCenter = Offset(anchor.x, anchor.y + bulbDrop)
+                    drawLine(
+                        color = primaryColor,
+                        start = Offset(anchor.x, anchor.y - 2.dp.toPx()),
+                        end = Offset(anchor.x, bulbCenter.y - bulbR + 1.dp.toPx()),
+                        strokeWidth = stemW,
                         cap = StrokeCap.Round,
-                        join = StrokeJoin.Round,
-                    ),
-                    blendMode = if (isFreehandHighlighter) BlendMode.Darken else BlendMode.SrcOver,
+                    )
+                    drawCircle(color = handleFill, radius = bulbR + ringW, center = bulbCenter)
+                    drawCircle(color = primaryColor, radius = bulbR, center = bulbCenter)
+                }
+            }
+
+            // Live smooth quadratic Bezier preview for Ink / freehand highlighter
+            if (liveInkPoints.isNotEmpty()) {
+                val isHl = activeTool == AnnotTool.INK_HIGHLIGHT
+                val strokeColor = Color(activeStyle.colorRgb or 0xFF000000.toInt())
+                    .copy(alpha = if (isHl) 1f else activeStyle.opacity.coerceIn(0.1f, 1f))
+                drawSmoothStroke(
+                    points = liveInkPoints.map { toCanvas(it.x, it.y) },
+                    color = strokeColor,
+                    strokeWidthPx = (activeStyle.borderWidth * ptToPx).coerceAtLeast(2f),
+                    blendMode = if (isHl) BlendMode.Darken else BlendMode.SrcOver,
+                )
+            }
+
+            // Live shape preview
+            val ls = liveShapeStart
+            val le = liveShapeEnd
+            if (ls != null && le != null && activeTool.isShape) {
+                val sPx = toCanvas(ls.x, ls.y)
+                val ePx = toCanvas(le.x, le.y)
+                val sc = Color(activeStyle.colorRgb or 0xFF000000.toInt()).copy(alpha = activeStyle.opacity)
+                val fc = activeStyle.fillColorRgb?.let { Color(it or 0xFF000000.toInt()).copy(alpha = activeStyle.opacity) }
+                val lwPx = (activeStyle.borderWidth * ptToPx).coerceAtLeast(1.5f)
+                when (activeTool) {
+                    AnnotTool.SQUARE -> {
+                        val tl = Offset(min(sPx.x, ePx.x), min(sPx.y, ePx.y))
+                        val sz = Size(abs(ePx.x - sPx.x), abs(ePx.y - sPx.y))
+                        if (fc != null) drawRect(fc, tl, sz)
+                        drawRect(sc, tl, sz, style = Stroke(width = lwPx))
+                    }
+                    AnnotTool.CIRCLE -> {
+                        val tl = Offset(min(sPx.x, ePx.x), min(sPx.y, ePx.y))
+                        val sz = Size(abs(ePx.x - sPx.x), abs(ePx.y - sPx.y))
+                        if (fc != null) drawOval(fc, tl, sz)
+                        drawOval(sc, tl, sz, style = Stroke(width = lwPx))
+                    }
+                    AnnotTool.LINE -> drawLine(sc, sPx, ePx, strokeWidth = lwPx, cap = StrokeCap.Round)
+                    AnnotTool.ARROW -> drawArrow(sc, sPx, ePx, lwPx, ptToPx)
+                    else -> Unit
+                }
+            }
+
+            // Live eraser trail and reticle
+            if (activeTool == AnnotTool.ERASER && liveEraserPoints.isNotEmpty()) {
+                val rPx = (eraserRadiusPt * ptToPx).coerceAtLeast(10f)
+                if (liveEraserPoints.size >= 2) {
+                    drawSmoothStroke(
+                        points = liveEraserPoints.map { toCanvas(it.x, it.y) },
+                        color = eraserTrailColor,
+                        strokeWidthPx = rPx * 1.8f,
+                        blendMode = BlendMode.SrcOver,
+                    )
+                }
+                val lastEraser = liveEraserPoints.last()
+                val center = toCanvas(lastEraser.x, lastEraser.y)
+                drawCircle(color = primaryColor.copy(alpha = 0.16f), radius = rPx, center = center)
+                drawCircle(color = primaryColor, radius = rPx, center = center, style = Stroke(width = 2.dp.toPx()))
+            }
+
+            // Live move/resize preview + selection handles for selectedAnnotation
+            selectedOnThisPage?.let { sel ->
+                val matchingPending = pendingReplaceOverlay?.takeIf { it.replacesObjNum == sel.objNum }
+                val activeRect = draftRect ?: matchingPending?.annotation?.rect ?: sel.rect
+                val activeLineStart = draftLineStart ?: matchingPending?.annotation?.lineStart ?: sel.lineStart
+                val activeLineEnd = draftLineEnd ?: matchingPending?.annotation?.lineEnd ?: sel.lineEnd
+                // Only draw the solid moving preview when the clean bitmap (without the old annot) is actually displayed.
+                val isActivelyDragging = hiddenAnnotObjNum == sel.objNum && inlineEditAnnotObjNum != sel.objNum
+                val drawMovedSolid = isActivelyDragging && isShowingClean && activeHiddenObj == sel.objNum && matchingPending == null
+
+                if (drawMovedSolid) {
+                    val movedPreview = sel.copy(
+                        rect = activeRect,
+                        lineStart = activeLineStart,
+                        lineEnd = activeLineEnd,
+                        inkStrokes = draftStrokes ?: sel.inkStrokes,
+                    )
+                    drawAnnotationVector(
+                        annot = movedPreview,
+                        toCanvas = ::toCanvas,
+                        ptToPx = ptToPx,
+                        textMeasurer = textMeasurer,
+                    )
+                }
+
+                // Draw selection frame & resize handles (unless inline editing FreeText)
+                if (inlineEditAnnotObjNum != sel.objNum) {
+                    val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                    if (sel.type.isLineLike) {
+                        val ls0 = activeLineStart ?: NormalizedPoint(sel.rect.left, sel.rect.top)
+                        val le0 = activeLineEnd ?: NormalizedPoint(sel.rect.right, sel.rect.bottom)
+                        val p0 = toCanvas(ls0.x, ls0.y)
+                        val p1 = toCanvas(le0.x, le0.y)
+                        drawLine(primaryColor.copy(alpha = 0.7f), p0, p1, strokeWidth = 1.5.dp.toPx(), pathEffect = dash)
+                        listOf(p0, p1).forEach { pt ->
+                            drawCircle(handleFill, radius = 7.dp.toPx(), center = pt)
+                            drawCircle(primaryColor, radius = 7.dp.toPx(), center = pt, style = Stroke(width = 2.dp.toPx()))
+                        }
+                    } else {
+                        val tl = toCanvas(activeRect.left, activeRect.top)
+                        val br = toCanvas(activeRect.right, activeRect.bottom)
+                        val boxTl = Offset(tl.x - 4.dp.toPx(), tl.y - 4.dp.toPx())
+                        val boxSz = Size((br.x - tl.x).coerceAtLeast(8f) + 8.dp.toPx(), (br.y - tl.y).coerceAtLeast(8f) + 8.dp.toPx())
+                        drawRect(primaryColor, boxTl, boxSz, style = Stroke(width = 1.5.dp.toPx(), pathEffect = dash))
+                        if (!sel.type.isTextMarkup && sel.type != AnnotationType.STICKY_NOTE && activeTool == AnnotTool.NONE) {
+                            val corners = listOf(
+                                boxTl,
+                                Offset(boxTl.x + boxSz.width, boxTl.y),
+                                Offset(boxTl.x, boxTl.y + boxSz.height),
+                                Offset(boxTl.x + boxSz.width, boxTl.y + boxSz.height),
+                            )
+                            corners.forEach { c ->
+                                drawCircle(handleFill, radius = 6.5.dp.toPx(), center = c)
+                                drawCircle(primaryColor, radius = 6.5.dp.toPx(), center = c, style = Stroke(width = 2.dp.toPx()))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Floating markup/action popup positioned directly above the selected text (hidden while dragging handles)
+        if (!isDraggingSelectionHandle) {
+            activeTextSelection?.let { sel ->
+                val b = sel.bounds
+                val anchorL = ((b.left - cropRect.left) / cropRect.width).coerceIn(0f, 1f)
+                val anchorR = ((b.right - cropRect.left) / cropRect.width).coerceIn(0f, 1f)
+                val anchorT = ((b.top - cropRect.top) / cropRect.height).coerceIn(0f, 1f)
+                val anchorB = ((b.bottom - cropRect.top) / cropRect.height).coerceIn(0f, 1f)
+                TextSelectionActionPopup(
+                    anchorLeftNorm = anchorL,
+                    anchorTopNorm = anchorT,
+                    anchorRightNorm = anchorR,
+                    anchorBottomNorm = anchorB,
+                    onApplyMarkup = { type -> onApplySelectionMarkup(sel, type) },
+                    onCopy = { onCopySelection(sel.text) },
+                    onShare = { onShareSelection(sel.text) },
+                    onDismiss = onDismissSelection,
                 )
             }
         }
     }
+}
+
+private fun DrawScope.drawAnnotationVector(
+    annot: PdfAnnotation,
+    toCanvas: (Float, Float) -> Offset,
+    ptToPx: Float,
+    textMeasurer: TextMeasurer,
+) {
+    val sc = Color(annot.colorRgb or 0xFF000000.toInt())
+        .copy(alpha = if (annot.type.isHighlighter) 1f else annot.opacity.coerceIn(0.05f, 1f))
+    val fc = annot.fillColorRgb?.let { Color(it or 0xFF000000.toInt()).copy(alpha = annot.opacity.coerceIn(0.05f, 1f)) }
+    val lwPx = (annot.borderWidth * ptToPx).coerceAtLeast(1.5f)
+    when (annot.type) {
+        AnnotationType.HIGHLIGHT -> {
+            val quads = annot.quadRects.ifEmpty { listOf(annot.rect) }
+            quads.forEach { r ->
+                val tl = toCanvas(r.left, r.top)
+                val br = toCanvas(r.right, r.bottom)
+                drawRect(
+                    color = sc,
+                    topLeft = tl,
+                    size = Size((br.x - tl.x).coerceAtLeast(1f), (br.y - tl.y).coerceAtLeast(1f)),
+                    blendMode = BlendMode.Darken,
+                )
+            }
+        }
+        AnnotationType.UNDERLINE -> {
+            val quads = annot.quadRects.ifEmpty { listOf(annot.rect) }
+            quads.forEach { r ->
+                val tl = toCanvas(r.left, r.top)
+                val br = toCanvas(r.right, r.bottom)
+                val rh = (br.y - tl.y).coerceAtLeast(1f)
+                val y = br.y - rh * 0.1f
+                drawLine(sc, Offset(tl.x, y), Offset(br.x, y), strokeWidth = (rh * 0.08f).coerceIn(2f, 6f), cap = StrokeCap.Round)
+            }
+        }
+        AnnotationType.STRIKEOUT -> {
+            val quads = annot.quadRects.ifEmpty { listOf(annot.rect) }
+            quads.forEach { r ->
+                val tl = toCanvas(r.left, r.top)
+                val br = toCanvas(r.right, r.bottom)
+                val rh = (br.y - tl.y).coerceAtLeast(1f)
+                val y = tl.y + rh * 0.52f
+                drawLine(sc, Offset(tl.x, y), Offset(br.x, y), strokeWidth = (rh * 0.08f).coerceIn(2f, 6f), cap = StrokeCap.Round)
+            }
+        }
+        AnnotationType.SQUIGGLY -> {
+            val quads = annot.quadRects.ifEmpty { listOf(annot.rect) }
+            quads.forEach { r ->
+                val tl = toCanvas(r.left, r.top)
+                val br = toCanvas(r.right, r.bottom)
+                val rh = (br.y - tl.y).coerceAtLeast(1f)
+                drawSquigglyWave(tl.x, br.x, br.y - rh * 0.08f, sc, rh)
+            }
+        }
+        AnnotationType.SQUARE, AnnotationType.CIRCLE -> {
+            val tl = toCanvas(annot.rect.left, annot.rect.top)
+            val br = toCanvas(annot.rect.right, annot.rect.bottom)
+            val sz = Size((br.x - tl.x).coerceAtLeast(1f), (br.y - tl.y).coerceAtLeast(1f))
+            val drawBody: DrawScope.() -> Unit = {
+                if (annot.type == AnnotationType.SQUARE) {
+                    if (fc != null) drawRect(fc, tl, sz)
+                    drawRect(sc, tl, sz, style = Stroke(width = lwPx))
+                } else {
+                    if (fc != null) drawOval(fc, tl, sz)
+                    drawOval(sc, tl, sz, style = Stroke(width = lwPx))
+                }
+            }
+            if (annot.eraseMaskStrokes.isEmpty()) {
+                drawBody()
+            } else {
+                val pad = lwPx + 2f
+                val layerRect = Rect(tl.x - pad, tl.y - pad, br.x + pad, br.y + pad)
+                val canvas = drawContext.canvas
+                canvas.saveLayer(layerRect, Paint())
+                drawBody()
+                annot.eraseMaskStrokes.forEach { mask ->
+                    val pts = mask.points.map { p ->
+                        Offset(tl.x + p.x * sz.width, tl.y + p.y * sz.height)
+                    }
+                    val maskWidthPx = (mask.radiusX * sz.width + mask.radiusY * sz.height).coerceAtLeast(2f)
+                    drawSmoothStroke(
+                        points = pts,
+                        color = Color.Black,
+                        strokeWidthPx = maskWidthPx,
+                        blendMode = BlendMode.Clear,
+                    )
+                }
+                canvas.restore()
+            }
+        }
+        AnnotationType.LINE, AnnotationType.ARROW -> {
+            val ls = annot.lineStart ?: NormalizedPoint(annot.rect.left, annot.rect.top)
+            val le = annot.lineEnd ?: NormalizedPoint(annot.rect.right, annot.rect.bottom)
+            val p0 = toCanvas(ls.x, ls.y)
+            val p1 = toCanvas(le.x, le.y)
+            if (annot.type == AnnotationType.ARROW) drawArrow(sc, p0, p1, lwPx, ptToPx)
+            else drawLine(sc, p0, p1, strokeWidth = lwPx, cap = StrokeCap.Round)
+        }
+        AnnotationType.INK, AnnotationType.INK_HIGHLIGHT -> {
+            annot.inkStrokes.forEach { st ->
+                drawSmoothStroke(
+                    points = st.map { toCanvas(it.x, it.y) },
+                    color = sc,
+                    strokeWidthPx = lwPx,
+                    blendMode = if (annot.type == AnnotationType.INK_HIGHLIGHT) BlendMode.Darken else BlendMode.SrcOver,
+                )
+            }
+        }
+        AnnotationType.FREE_TEXT -> {
+            val tl = toCanvas(annot.rect.left, annot.rect.top)
+            val br = toCanvas(annot.rect.right, annot.rect.bottom)
+            val boxW = (br.x - tl.x).coerceAtLeast(16f)
+            val boxH = (br.y - tl.y).coerceAtLeast(16f)
+            val sz = Size(boxW, boxH)
+            if (fc != null) drawRect(fc, tl, sz)
+            val bc = annot.borderColorRgb?.let { Color(it or 0xFF000000.toInt()).copy(alpha = annot.opacity.coerceIn(0.05f, 1f)) }
+            if (bc != null) drawRect(bc, tl, sz, style = Stroke(width = lwPx))
+            if (annot.contents.isNotBlank()) {
+                val padPx = (4f * ptToPx).coerceIn(2f, 16f)
+                val maxTextW = (boxW - padPx * 2f).toInt().coerceAtLeast(1)
+                val textPx = (annot.fontSize * ptToPx).coerceIn(8f, 120f)
+                val layout = textMeasurer.measure(
+                    text = annot.contents,
+                    style = TextStyle(
+                        color = sc,
+                        fontSize = (textPx / density).sp,
+                        textAlign = when (annot.alignment) {
+                            TextAlignment.LEFT -> TextAlign.Left
+                            TextAlignment.CENTER -> TextAlign.Center
+                            TextAlignment.RIGHT -> TextAlign.Right
+                        },
+                    ),
+                    constraints = Constraints(maxWidth = maxTextW),
+                )
+                val textX = when (annot.alignment) {
+                    TextAlignment.LEFT -> tl.x + padPx
+                    TextAlignment.CENTER -> tl.x + (boxW - layout.size.width) * 0.5f
+                    TextAlignment.RIGHT -> br.x - padPx - layout.size.width
+                }
+                drawText(textLayoutResult = layout, topLeft = Offset(textX, tl.y + padPx))
+            }
+        }
+        AnnotationType.STICKY_NOTE -> {
+            val tl = toCanvas(annot.rect.left, annot.rect.top)
+            val noteSz = (20f * ptToPx).coerceIn(18f, 38f)
+            drawRoundRect(
+                color = sc,
+                topLeft = tl,
+                size = Size(noteSz, noteSz),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(noteSz * 0.22f, noteSz * 0.22f),
+            )
+            drawRoundRect(
+                color = Color.Black.copy(alpha = 0.25f),
+                topLeft = tl,
+                size = Size(noteSz, noteSz),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(noteSz * 0.22f, noteSz * 0.22f),
+                style = Stroke(width = 1.5f),
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawSmoothStroke(
+    points: List<Offset>,
+    color: Color,
+    strokeWidthPx: Float,
+    blendMode: BlendMode,
+) {
+    if (points.isEmpty()) return
+    val path = Path()
+    path.moveTo(points[0].x, points[0].y)
+    if (points.size == 1) {
+        path.lineTo(points[0].x + 0.5f, points[0].y + 0.5f)
+    } else if (points.size == 2) {
+        path.lineTo(points[1].x, points[1].y)
+    } else {
+        for (i in 1 until points.size - 1) {
+            val mid = Offset((points[i].x + points[i + 1].x) * 0.5f, (points[i].y + points[i + 1].y) * 0.5f)
+            path.quadraticTo(points[i].x, points[i].y, mid.x, mid.y)
+        }
+        path.lineTo(points.last().x, points.last().y)
+    }
+    drawPath(
+        path = path,
+        color = color,
+        style = Stroke(width = strokeWidthPx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        blendMode = blendMode,
+    )
+}
+
+private fun DrawScope.drawArrow(
+    color: Color,
+    p0: Offset,
+    p1: Offset,
+    strokeWidthPx: Float,
+    ptToPx: Float,
+) {
+    drawLine(color, p0, p1, strokeWidth = strokeWidthPx, cap = StrokeCap.Round)
+    val dx = p1.x - p0.x
+    val dy = p1.y - p0.y
+    if (hypot(dx, dy) > 4f) {
+        val lwPt = (strokeWidthPx / ptToPx).coerceAtLeast(1f)
+        val headLen = (lwPt * 4.5f).coerceIn(9f, 26f) * ptToPx
+        val angle = atan2(dy, dx)
+        val spread = 0.488692f
+        val wx1 = p1.x - headLen * cos(angle - spread)
+        val wy1 = p1.y - headLen * sin(angle - spread)
+        val wx2 = p1.x - headLen * cos(angle + spread)
+        val wy2 = p1.y - headLen * sin(angle + spread)
+        drawLine(color, Offset(wx1, wy1), p1, strokeWidth = strokeWidthPx, cap = StrokeCap.Round)
+        drawLine(color, p1, Offset(wx2, wy2), strokeWidth = strokeWidthPx, cap = StrokeCap.Round)
+    }
+}
+
+private fun DrawScope.drawSquigglyWave(
+    startX: Float,
+    endX: Float,
+    baselineY: Float,
+    color: Color,
+    lineHeightPx: Float,
+) {
+    val len = (endX - startX).coerceAtLeast(4f)
+    val amp = (lineHeightPx * 0.09f).coerceIn(2f, 5f)
+    val step = max(4f, amp * 1.9f)
+    val segs = max(2, (len / step).toInt())
+    val actualStep = len / segs
+    val path = Path()
+    path.moveTo(startX, baselineY)
+    for (i in 1..segs) {
+        val x = startX + i * actualStep
+        val y = baselineY + if (i % 2 == 1) -amp else amp * 0.6f
+        path.lineTo(x, y)
+    }
+    drawPath(
+        path = path,
+        color = color,
+        style = Stroke(width = (lineHeightPx * 0.065f).coerceIn(1.5f, 3.5f), cap = StrokeCap.Round, join = StrokeJoin.Round),
+    )
+}
+
+private fun findNearestHitboxIndex(boxes: List<TextHitbox>, pt: NormalizedPoint): Int {
+    if (boxes.isEmpty()) return -1
+    val exact = boxes.indexOfFirst { it.text != "\n" && it.rect.contains(pt.x, pt.y, slop = 0.008f) }
+    if (exact >= 0) return exact
+    var bestIdx = -1
+    var bestDist = Float.MAX_VALUE
+    boxes.forEachIndexed { idx, box ->
+        if (box.text == "\n") return@forEachIndexed
+        val cx = (box.rect.left + box.rect.right) * 0.5f
+        val cy = (box.rect.top + box.rect.bottom) * 0.5f
+        val score = abs(pt.y - cy) * 4f + abs(pt.x - cx)
+        if (score < bestDist) {
+            bestDist = score
+            bestIdx = idx
+        }
+    }
+    return bestIdx
+}
+
+private fun expandToWord(boxes: List<TextHitbox>, index: Int): IntRange {
+    if (index !in boxes.indices) return 0..0
+    var s = index
+    var e = index
+    while (s > 0 && boxes[s - 1].text != "\n" && boxes[s - 1].text.any { !it.isWhitespace() }) s--
+    while (e < boxes.lastIndex && boxes[e + 1].text != "\n" && boxes[e + 1].text.any { !it.isWhitespace() }) e++
+    return s..e
+}
+
+private fun isLineRtl(boxes: List<TextHitbox>, index: Int): Boolean {
+    val ref = boxes.getOrNull(index) ?: return false
+    val lineBoxes = boxes.filter { it.text != "\n" && abs(it.rect.top - ref.rect.top) < 0.018f }
+    if (lineBoxes.any { b -> b.text.any { ch -> ch in '\u0600'..'\u06FF' || ch in '\uFE70'..'\uFEFC' } }) {
+        return true
+    }
+    val next = boxes.getOrNull(index + 1)
+    if (next != null && next.text != "\n" && abs(next.rect.top - ref.rect.top) < 0.018f) {
+        return next.rect.left < ref.rect.left
+    }
+    return false
+}
+
+private fun buildPendingSelection(
+    pageIndex: Int,
+    boxes: List<TextHitbox>,
+    rawRange: IntRange,
+): PendingTextSelection? {
+    val start = rawRange.first.coerceIn(0, boxes.lastIndex)
+    val end = rawRange.last.coerceIn(0, boxes.lastIndex)
+    val range = min(start, end)..max(start, end)
+    val slice = boxes.slice(range).filter { it.text != "\n" }
+    if (slice.isEmpty()) return null
+    val (rects, text) = mergeHitboxesToLines(slice)
+    if (rects.isEmpty()) return null
+    val bounds = AnnotationGeometry.unionRect(rects)
+
+    val firstNonNl = (range.first..range.last).firstOrNull { boxes[it].text != "\n" } ?: range.first
+    val lastNonNl = (range.last downTo range.first).firstOrNull { boxes[it].text != "\n" } ?: range.last
+    val firstBox = boxes[firstNonNl]
+    val lastBox = boxes[lastNonNl]
+    val firstRtl = isLineRtl(boxes, firstNonNl)
+    val lastRtl = isLineRtl(boxes, lastNonNl)
+
+    val startHandle = NormalizedPoint(
+        x = if (firstRtl) firstBox.rect.right else firstBox.rect.left,
+        y = firstBox.rect.bottom,
+    )
+    val endHandle = NormalizedPoint(
+        x = if (lastRtl) lastBox.rect.left else lastBox.rect.right,
+        y = lastBox.rect.bottom,
+    )
+    return PendingTextSelection(
+        pageIndex = pageIndex,
+        text = text,
+        quadRects = rects,
+        bounds = bounds,
+        startIndex = firstNonNl,
+        endIndex = lastNonNl,
+        startHandle = startHandle,
+        endHandle = endHandle,
+    )
 }
 
 private fun mergeHitboxesToLines(boxes: List<TextHitbox>): Pair<List<NormalizedRect>, String> {
@@ -315,10 +1278,3 @@ private fun mergeHitboxesToLines(boxes: List<TextHitbox>): Pair<List<NormalizedR
     val text = lines.joinToString("\n") { line -> line.joinToString("") { it.text }.trim() }.trim()
     return rects to text
 }
-
-private fun unionRect(rects: List<NormalizedRect>): NormalizedRect = NormalizedRect(
-    left = rects.minOf { it.left },
-    top = rects.minOf { it.top },
-    right = rects.maxOf { it.right },
-    bottom = rects.maxOf { it.bottom },
-)

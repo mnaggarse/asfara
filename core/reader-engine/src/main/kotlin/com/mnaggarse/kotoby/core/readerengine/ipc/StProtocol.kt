@@ -61,6 +61,8 @@ object StProtocol {
     const val CMD_RES_PDF_GET_DIRTY = 107
     const val CMD_REQ_PDF_SET_ANNOT_FONT = 108
     const val CMD_RES_PDF_SET_ANNOT_FONT = 109
+    const val CMD_REQ_PDF_RENDER_CLEAN = 110
+    const val CMD_RES_PDF_RENDER_CLEAN = 111
 
     // Results
     const val RES_OK = 0

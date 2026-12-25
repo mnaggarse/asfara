@@ -45,7 +45,7 @@ enum class PageColorMode(
     val defaultBgRgb: Int,
 ) {
     DAY(false, 0x1E1B18, 0xFFFFFF),
-    SEPIA(true, 0x3B2F23, 0xF4ECD8),
+    SEPIA(true, 0x2B1E15, 0xDEC4A9),
     NIGHT(true, 0xD8CFC2, 0x1B1917),
     OLED(true, 0xCFC8BC, 0x000000),
     CUSTOM(true, 0xE6DED2, 0x201D1A),
@@ -101,4 +101,5 @@ data class AppSettings(
     val defaultInvertImages: Boolean = false,
     val keepScreenOn: Boolean = true,
     val volumeKeysPaging: Boolean = false,
+    val annotationAuthor: String = "Kotoby",
 )

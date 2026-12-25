@@ -84,4 +84,8 @@ class SettingsViewModel @Inject constructor(
     fun setVolumeKeysPaging(enabled: Boolean) {
         viewModelScope.launch { settingsRepository.setVolumeKeysPaging(enabled) }
     }
+
+    fun setAnnotationAuthor(author: String) {
+        viewModelScope.launch { settingsRepository.setAnnotationAuthor(author) }
+    }
 }

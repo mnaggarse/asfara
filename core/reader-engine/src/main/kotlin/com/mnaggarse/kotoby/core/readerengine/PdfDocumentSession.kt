@@ -5,7 +5,9 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import com.mnaggarse.kotoby.core.model.AnnotCreateRequest
+import com.mnaggarse.kotoby.core.model.AnnotUpdateRequest
 import com.mnaggarse.kotoby.core.model.AnnotationType
+import com.mnaggarse.kotoby.core.model.EraseMaskStroke
 import com.mnaggarse.kotoby.core.model.NormalizedPoint
 import com.mnaggarse.kotoby.core.model.NormalizedRect
 import com.mnaggarse.kotoby.core.model.PageDimensions
@@ -16,6 +18,7 @@ import com.mnaggarse.kotoby.core.model.ReaderThemeConfig
 import com.mnaggarse.kotoby.core.model.ReflowParagraph
 import com.mnaggarse.kotoby.core.model.SaveResult
 import com.mnaggarse.kotoby.core.model.SearchHit
+import com.mnaggarse.kotoby.core.model.TextAlignment
 import com.mnaggarse.kotoby.core.model.TextHitbox
 import com.mnaggarse.kotoby.core.readerengine.ipc.EraPdfProcess
 import com.mnaggarse.kotoby.core.readerengine.ipc.StProtocol
@@ -265,6 +268,68 @@ class PdfDocumentSession internal constructor(
             val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(bytes))
             bitmap
+        }
+    }
+
+    /**
+     * Renders a clean page bitmap with one annotation temporarily hidden (without mutating PDF dirty state)
+     * so interactive move/resize previews run at 60fps on Compose Canvas.
+     */
+    suspend fun renderPageWithoutAnnotation(
+        pageIndex: Int,
+        hiddenObjNum: Int,
+        targetWidthPx: Int,
+        cropRect: NormalizedRect = NormalizedRect(0f, 0f, 1f, 1f),
+    ): Bitmap? = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val p = ensureProcess()
+            val dims = dimsCache[pageIndex] ?: run {
+                val info = p.sendCommand(
+                    StProtocol.CMD_REQ_PAGE_INFO,
+                    listOf(StProtocol.DataItem.IntItem(pageIndex)),
+                )
+                val arr = info.items.firstOrNull()?.asFloatArray()
+                val d = if (arr != null && arr.size >= 2 && arr[0] > 0f && arr[1] > 0f) {
+                    PageDimensions(arr[0], arr[1])
+                } else {
+                    PageDimensions(595f, 842f)
+                }
+                dimsCache[pageIndex] = d
+                d
+            }
+            val sliceL = cropRect.left.coerceIn(0f, 0.45f)
+            val sliceT = cropRect.top.coerceIn(0f, 0.45f)
+            val sliceR = cropRect.right.coerceIn(sliceL + 0.15f, 1f)
+            val sliceB = cropRect.bottom.coerceIn(sliceT + 0.15f, 1f)
+            val sliceW = sliceR - sliceL
+            val sliceH = sliceB - sliceT
+
+            val w = targetWidthPx.coerceIn(64, 2400)
+            val croppedRatio = (dims.heightPt * sliceH) / (dims.widthPt * sliceW)
+            val h = (w * croppedRatio).toInt().coerceIn(64, 3400)
+
+            val sx = w / (dims.widthPt * sliceW)
+            val sy = h / (dims.heightPt * sliceH)
+            val tx = -sliceL * dims.widthPt * sx
+            val ty = -sliceT * dims.heightPt * sy
+            val matrix = floatArrayOf(sx, 0f, 0f, sy, tx, ty)
+
+            val res = p.sendCommand(
+                StProtocol.CMD_REQ_PDF_RENDER_CLEAN,
+                listOf(
+                    StProtocol.DataItem.IntItem(pageIndex),
+                    StProtocol.DataItem.IntItem(hiddenObjNum),
+                    StProtocol.DataItem.IntItem(w),
+                    StProtocol.DataItem.IntItem(h),
+                    StProtocol.DataItem.floatArray(matrix),
+                ),
+            )
+            if (res.result != StProtocol.RES_OK) return@withContext null
+            val bytes = (res.items.firstOrNull() as? StProtocol.DataItem.BytesItem)?.bytes ?: return@withContext null
+            if (bytes.size != w * h * 4) return@withContext null
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                copyPixelsFromBuffer(ByteBuffer.wrap(bytes))
+            }
         }
     }
 
@@ -567,6 +632,25 @@ class PdfDocumentSession internal constructor(
                 val inkLen = (res.items[i++] as? StProtocol.DataItem.IntItem)?.value ?: 0
                 val inkArr = if (inkLen > 0 && i < res.items.size) res.items[i++].asFloatArray() else FloatArray(0)
 
+                val hasFill = (res.items.getOrNull(i++) as? StProtocol.DataItem.IntItem)?.value ?: 0
+                val fillRgb = if (hasFill != 0 && i < res.items.size) {
+                    val fa = res.items[i++].asFloatArray()
+                    if (fa.size >= 3) floatRgbToInt(fa[0], fa[1], fa[2]) else null
+                } else null
+                val hasBorderColor = (res.items.getOrNull(i++) as? StProtocol.DataItem.IntItem)?.value ?: 0
+                val borderRgb = if (hasBorderColor != 0 && i < res.items.size) {
+                    val ba = res.items[i++].asFloatArray()
+                    if (ba.size >= 3) floatRgbToInt(ba[0], ba[1], ba[2]) else null
+                } else null
+                val alignCode = (res.items.getOrNull(i++) as? StProtocol.DataItem.IntItem)?.value ?: 2
+                val hasLinePts = (res.items.getOrNull(i++) as? StProtocol.DataItem.IntItem)?.value ?: 0
+                val lineArr = if (hasLinePts != 0 && i < res.items.size) res.items[i++].asFloatArray() else FloatArray(0)
+                val rawIrt = (res.items.getOrNull(i++) as? StProtocol.DataItem.IntItem)?.value ?: -1
+                val replyType = res.items.getOrNull(i++)?.asCString().orEmpty()
+                val maskLen = (res.items.getOrNull(i++) as? StProtocol.DataItem.IntItem)?.value ?: 0
+                val maskArr = if (maskLen > 0 && i < res.items.size) res.items[i++].asFloatArray() else FloatArray(0)
+                val eraseMaskStrokes = unpackEraseMaskStrokes(maskArr)
+
                 val type = AnnotationType.fromIpcCode(typeCode) ?: return@repeat
                 val rect = if (rectArr.size >= 4) NormalizedRect(rectArr[0], rectArr[1], rectArr[2], rectArr[3])
                 else NormalizedRect(0f, 0f, 0f, 0f)
@@ -597,6 +681,9 @@ class PdfDocumentSession internal constructor(
                     }
                 }
 
+                val lineStart = if (lineArr.size >= 4) NormalizedPoint(lineArr[0], lineArr[1]) else null
+                val lineEnd = if (lineArr.size >= 4) NormalizedPoint(lineArr[2], lineArr[3]) else null
+
                 out.add(
                     PdfAnnotation(
                         objNum = objNum,
@@ -604,7 +691,7 @@ class PdfDocumentSession internal constructor(
                         type = type,
                         rect = rect,
                         colorRgb = rgb,
-                        opacity = opacity,
+                        opacity = if (type.isHighlighter) 1f else opacity,
                         borderWidth = borderWidth,
                         fontSize = fontSize,
                         contents = contents,
@@ -612,11 +699,74 @@ class PdfDocumentSession internal constructor(
                         modDate = modDate,
                         quadRects = quads,
                         inkStrokes = strokes,
+                        fillColorRgb = fillRgb,
+                        borderColorRgb = borderRgb,
+                        alignment = TextAlignment.fromPdfQuadding(alignCode),
+                        lineStart = lineStart,
+                        lineEnd = lineEnd,
+                        inReplyToObjNum = if (rawIrt > 0) rawIrt else null,
+                        replyType = replyType,
+                        eraseMaskStrokes = eraseMaskStrokes,
                     ),
                 )
             }
             out
         }
+    }
+
+    private fun unpackEraseMaskStrokes(arr: FloatArray): List<EraseMaskStroke> {
+        if (arr.size < 4) return emptyList()
+        val strokes = mutableListOf<EraseMaskStroke>()
+        var k = 0
+        val sCount = arr[k++].toInt()
+        repeat(sCount) {
+            if (k + 2 >= arr.size) return strokes
+            val rx = arr[k++]
+            val ry = arr[k++]
+            val pCount = arr[k++].toInt()
+            val pts = mutableListOf<NormalizedPoint>()
+            repeat(pCount) {
+                if (k + 1 < arr.size) {
+                    pts.add(NormalizedPoint(arr[k], arr[k + 1]))
+                    k += 2
+                }
+            }
+            if (pts.isNotEmpty()) strokes.add(EraseMaskStroke(rx, ry, pts))
+        }
+        return strokes
+    }
+
+    private fun packEraseMaskStrokes(strokes: List<EraseMaskStroke>): FloatArray {
+        val valid = strokes.filter { it.points.isNotEmpty() }
+        if (valid.isEmpty()) return FloatArray(0)
+        val out = mutableListOf<Float>()
+        out.add(valid.size.toFloat())
+        valid.forEach { st ->
+            out.add(st.radiusX)
+            out.add(st.radiusY)
+            out.add(st.points.size.toFloat())
+            st.points.forEach { pt ->
+                out.add(pt.x)
+                out.add(pt.y)
+            }
+        }
+        return out.toFloatArray()
+    }
+
+    private fun packInkStrokes(inkStrokes: List<List<NormalizedPoint>>): FloatArray {
+        val inkList = mutableListOf<Float>()
+        val nonEmpty = inkStrokes.filter { it.isNotEmpty() }
+        if (nonEmpty.isNotEmpty()) {
+            inkList.add(nonEmpty.size.toFloat())
+            nonEmpty.forEach { stroke ->
+                inkList.add(stroke.size.toFloat())
+                stroke.forEach { pt ->
+                    inkList.add(pt.x)
+                    inkList.add(pt.y)
+                }
+            }
+        }
+        return inkList.toFloatArray()
     }
 
     suspend fun addAnnotation(req: AnnotCreateRequest): Int? = mutex.withLock {
@@ -629,26 +779,14 @@ class PdfDocumentSession internal constructor(
                 quadFloats[idx * 4 + 2] = r.right
                 quadFloats[idx * 4 + 3] = r.bottom
             }
-
-            val inkList = mutableListOf<Float>()
-            if (req.inkStrokes.isNotEmpty()) {
-                inkList.add(req.inkStrokes.size.toFloat())
-                req.inkStrokes.forEach { stroke ->
-                    inkList.add(stroke.size.toFloat())
-                    stroke.forEach { pt ->
-                        inkList.add(pt.x)
-                        inkList.add(pt.y)
-                    }
-                }
-            }
-            val inkFloats = inkList.toFloatArray()
+            val inkFloats = packInkStrokes(req.inkStrokes)
 
             val items = mutableListOf<StProtocol.DataItem>(
                 StProtocol.DataItem.IntItem(req.pageIndex),
                 StProtocol.DataItem.IntItem(req.type.ipcCode),
                 StProtocol.DataItem.floatArray(floatArrayOf(req.rect.left, req.rect.top, req.rect.right, req.rect.bottom)),
                 StProtocol.DataItem.floatArray(intRgbToFloat(req.colorRgb)),
-                StProtocol.DataItem.FloatItem(req.opacity),
+                StProtocol.DataItem.FloatItem(req.effectiveOpacity),
                 StProtocol.DataItem.FloatItem(req.borderWidth),
                 StProtocol.DataItem.FloatItem(req.fontSize),
                 StProtocol.DataItem.cString(req.contents),
@@ -658,6 +796,23 @@ class PdfDocumentSession internal constructor(
             if (quadFloats.isNotEmpty()) items.add(StProtocol.DataItem.floatArray(quadFloats))
             items.add(StProtocol.DataItem.IntItem(inkFloats.size))
             if (inkFloats.isNotEmpty()) items.add(StProtocol.DataItem.floatArray(inkFloats))
+            val fillRgb = req.fillColorRgb
+            items.add(StProtocol.DataItem.IntItem(if (fillRgb != null) 1 else 0))
+            if (fillRgb != null) items.add(StProtocol.DataItem.floatArray(intRgbToFloat(fillRgb)))
+            val borderRgb = req.borderColorRgb
+            items.add(StProtocol.DataItem.IntItem(if (borderRgb != null) 1 else 0))
+            if (borderRgb != null) items.add(StProtocol.DataItem.floatArray(intRgbToFloat(borderRgb)))
+            items.add(StProtocol.DataItem.IntItem(req.alignment.pdfQuadding))
+            val ls = req.lineStart
+            val le = req.lineEnd
+            items.add(StProtocol.DataItem.IntItem(if (ls != null && le != null) 1 else 0))
+            if (ls != null && le != null) {
+                items.add(StProtocol.DataItem.floatArray(floatArrayOf(ls.x, ls.y, le.x, le.y)))
+            }
+            items.add(StProtocol.DataItem.IntItem(req.inReplyToObjNum ?: -1))
+            val maskFloats = packEraseMaskStrokes(req.eraseMaskStrokes)
+            items.add(StProtocol.DataItem.IntItem(maskFloats.size))
+            if (maskFloats.isNotEmpty()) items.add(StProtocol.DataItem.floatArray(maskFloats))
 
             val res = p.sendCommand(StProtocol.CMD_REQ_PDF_ADD_ANNOT, items)
             if (res.result != StProtocol.RES_OK) return@withContext null
@@ -666,29 +821,61 @@ class PdfDocumentSession internal constructor(
         }
     }
 
-    suspend fun updateAnnotation(
-        pageIndex: Int,
-        objNum: Int,
-        colorRgb: Int,
-        opacity: Float,
-        fontSize: Float,
-        contents: String,
-    ): Boolean = mutex.withLock {
+    suspend fun updateAnnotation(req: AnnotUpdateRequest): Boolean = mutex.withLock {
         withContext(Dispatchers.IO) {
             val p = ensureProcess()
-            val res = p.sendCommand(
-                StProtocol.CMD_REQ_PDF_UPDATE_ANNOT,
-                listOf(
-                    StProtocol.DataItem.IntItem(pageIndex),
-                    StProtocol.DataItem.IntItem(objNum),
-                    StProtocol.DataItem.floatArray(intRgbToFloat(colorRgb)),
-                    StProtocol.DataItem.FloatItem(opacity),
-                    StProtocol.DataItem.FloatItem(fontSize),
-                    StProtocol.DataItem.cString(contents),
-                ),
+            val items = mutableListOf<StProtocol.DataItem>(
+                StProtocol.DataItem.IntItem(req.pageIndex),
+                StProtocol.DataItem.IntItem(req.objNum),
+                StProtocol.DataItem.floatArray(intRgbToFloat(req.colorRgb)),
+                StProtocol.DataItem.FloatItem(req.opacity),
+                StProtocol.DataItem.FloatItem(req.borderWidth),
+                StProtocol.DataItem.FloatItem(req.fontSize),
+                StProtocol.DataItem.cString(req.contents),
             )
+            val fillRgb = req.fillColorRgb
+            items.add(StProtocol.DataItem.IntItem(if (fillRgb != null) 1 else 0))
+            if (fillRgb != null) items.add(StProtocol.DataItem.floatArray(intRgbToFloat(fillRgb)))
+            val borderRgb = req.borderColorRgb
+            items.add(StProtocol.DataItem.IntItem(if (borderRgb != null) 1 else 0))
+            if (borderRgb != null) items.add(StProtocol.DataItem.floatArray(intRgbToFloat(borderRgb)))
+            items.add(StProtocol.DataItem.IntItem(req.alignment.pdfQuadding))
+            val r = req.rect
+            items.add(StProtocol.DataItem.IntItem(if (r != null) 1 else 0))
+            if (r != null) items.add(StProtocol.DataItem.floatArray(floatArrayOf(r.left, r.top, r.right, r.bottom)))
+            val ls = req.lineStart
+            val le = req.lineEnd
+            items.add(StProtocol.DataItem.IntItem(if (ls != null && le != null) 1 else 0))
+            if (ls != null && le != null) {
+                items.add(StProtocol.DataItem.floatArray(floatArrayOf(ls.x, ls.y, le.x, le.y)))
+            }
+            val inkFloats = req.inkStrokes?.let { packInkStrokes(it) } ?: FloatArray(0)
+            items.add(StProtocol.DataItem.IntItem(inkFloats.size))
+            if (inkFloats.isNotEmpty()) items.add(StProtocol.DataItem.floatArray(inkFloats))
+            val quadFloats = req.quadRects?.let { qList ->
+                FloatArray(qList.size * 4).also { arr ->
+                    qList.forEachIndexed { idx, qr ->
+                        arr[idx * 4] = qr.left
+                        arr[idx * 4 + 1] = qr.top
+                        arr[idx * 4 + 2] = qr.right
+                        arr[idx * 4 + 3] = qr.bottom
+                    }
+                }
+            } ?: FloatArray(0)
+            items.add(StProtocol.DataItem.IntItem(quadFloats.size))
+            if (quadFloats.isNotEmpty()) items.add(StProtocol.DataItem.floatArray(quadFloats))
+            val maskReq = req.eraseMaskStrokes
+            if (maskReq == null) {
+                items.add(StProtocol.DataItem.IntItem(-1))
+            } else {
+                val maskFloats = packEraseMaskStrokes(maskReq)
+                items.add(StProtocol.DataItem.IntItem(maskFloats.size))
+                if (maskFloats.isNotEmpty()) items.add(StProtocol.DataItem.floatArray(maskFloats))
+            }
+
+            val res = p.sendCommand(StProtocol.CMD_REQ_PDF_UPDATE_ANNOT, items)
             if (res.result == StProtocol.RES_OK) {
-                loadedPages.remove(pageIndex)
+                loadedPages.remove(req.pageIndex)
                 true
             } else {
                 false

@@ -461,6 +461,7 @@ protected:
     void processPdfMeta(CmdRequest &request, CmdResponse &response);
     void processGetDirty(CmdRequest &request, CmdResponse &response);
     void processSetAnnotFont(CmdRequest &request, CmdResponse &response);
+    void processRenderClean(CmdRequest &request, CmdResponse &response);
     void invalidatePageCache(uint32_t pageIndex);
 
     void applyLayersMask();

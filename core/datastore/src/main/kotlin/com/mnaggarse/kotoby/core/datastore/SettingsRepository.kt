@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.mnaggarse.kotoby.core.model.AnnotationPreferences
 import com.mnaggarse.kotoby.core.model.AppLanguage
 import com.mnaggarse.kotoby.core.model.AppSettings
 import com.mnaggarse.kotoby.core.model.PageColorMode
@@ -17,6 +18,8 @@ import com.mnaggarse.kotoby.core.model.ReadingDirection
 import com.mnaggarse.kotoby.core.model.SortOption
 import com.mnaggarse.kotoby.core.model.ThemeMode
 import com.mnaggarse.kotoby.core.model.ViewMode
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -33,6 +36,7 @@ private val Context.kotobyDataStore: DataStore<Preferences> by preferencesDataSt
 
 interface SettingsRepository {
     val settings: Flow<AppSettings>
+    val annotationPrefs: Flow<AnnotationPreferences>
     suspend fun setThemeMode(mode: ThemeMode)
     suspend fun setDynamicColor(enabled: Boolean)
     suspend fun setPalettePreset(preset: PalettePreset)
@@ -46,6 +50,8 @@ interface SettingsRepository {
     suspend fun setDefaultInvertImages(enabled: Boolean)
     suspend fun setKeepScreenOn(enabled: Boolean)
     suspend fun setVolumeKeysPaging(enabled: Boolean)
+    suspend fun setAnnotationAuthor(author: String)
+    suspend fun saveAnnotationPrefs(prefs: AnnotationPreferences)
 }
 
 @Singleton
@@ -67,6 +73,13 @@ class DataStoreSettingsRepository @Inject constructor(
         val INVERT_IMAGES = booleanPreferencesKey("default_invert_images")
         val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
         val VOLUME_KEYS = booleanPreferencesKey("volume_keys_paging")
+        val ANNOT_AUTHOR = stringPreferencesKey("annotation_author")
+        val ANNOT_PREFS_JSON = stringPreferencesKey("annotation_prefs_json")
+    }
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
     }
 
     override val settings: Flow<AppSettings> = context.kotobyDataStore.data
@@ -86,7 +99,16 @@ class DataStoreSettingsRepository @Inject constructor(
                 defaultInvertImages = p[Keys.INVERT_IMAGES] ?: false,
                 keepScreenOn = p[Keys.KEEP_SCREEN_ON] ?: true,
                 volumeKeysPaging = p[Keys.VOLUME_KEYS] ?: false,
+                annotationAuthor = p[Keys.ANNOT_AUTHOR]?.takeIf { it.isNotBlank() } ?: "Kotoby",
             )
+        }
+
+    override val annotationPrefs: Flow<AnnotationPreferences> = context.kotobyDataStore.data
+        .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
+        .map { p ->
+            val raw = p[Keys.ANNOT_PREFS_JSON]
+            if (raw.isNullOrBlank()) AnnotationPreferences()
+            else runCatching { json.decodeFromString<AnnotationPreferences>(raw) }.getOrDefault(AnnotationPreferences())
         }
 
     override suspend fun setThemeMode(mode: ThemeMode) {
@@ -139,6 +161,15 @@ class DataStoreSettingsRepository @Inject constructor(
 
     override suspend fun setVolumeKeysPaging(enabled: Boolean) {
         context.kotobyDataStore.edit { it[Keys.VOLUME_KEYS] = enabled }
+    }
+
+    override suspend fun setAnnotationAuthor(author: String) {
+        val clean = author.trim().ifBlank { "Kotoby" }
+        context.kotobyDataStore.edit { it[Keys.ANNOT_AUTHOR] = clean }
+    }
+
+    override suspend fun saveAnnotationPrefs(prefs: AnnotationPreferences) {
+        context.kotobyDataStore.edit { it[Keys.ANNOT_PREFS_JSON] = json.encodeToString(prefs) }
     }
 
     private inline fun <reified T : Enum<T>> String?.enumOr(fallback: T): T =

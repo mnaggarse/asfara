@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -25,6 +26,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -56,17 +58,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.mnaggarse.kotoby.core.designsystem.icons.KotobyIcons
 import com.mnaggarse.kotoby.core.designsystem.theme.AnnotationColorSwatches
-import com.mnaggarse.kotoby.core.designsystem.theme.ReflowBodyStyle
 import com.mnaggarse.kotoby.core.model.AnnotationType
 import com.mnaggarse.kotoby.core.model.Bookmark
 import com.mnaggarse.kotoby.core.model.CropSettings
@@ -76,7 +73,6 @@ import com.mnaggarse.kotoby.core.model.PdfAnnotation
 import com.mnaggarse.kotoby.core.model.PdfOutlineItem
 import com.mnaggarse.kotoby.core.model.ReaderThemeConfig
 import com.mnaggarse.kotoby.core.model.ReadingDirection
-import com.mnaggarse.kotoby.core.model.ReflowParagraph
 import com.mnaggarse.kotoby.core.model.SearchHit
 
 @Composable
@@ -129,213 +125,93 @@ fun PasswordPromptDialog(
 }
 
 @Composable
-fun CropAndNavigationSheet(
+fun DisplaySettingsMenu(
+    expanded: Boolean,
+    themeConfig: ReaderThemeConfig,
     cropSettings: CropSettings,
-    scrollMode: PageScrollMode,
-    readingDirection: ReadingDirection,
+    onThemeChange: (ReaderThemeConfig) -> Unit,
     onCropChange: (CropSettings) -> Unit,
-    onScrollModeChange: (PageScrollMode) -> Unit,
-    onDirectionChange: (ReadingDirection) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(
+    val quickModes = remember {
+        listOf(PageColorMode.DAY, PageColorMode.SEPIA, PageColorMode.NIGHT)
+    }
+    DropdownMenu(
+        expanded = expanded,
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .widthIn(min = 264.dp, max = 308.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = stringResource(R.string.rdr_crop_sheet_title),
-                style = MaterialTheme.typography.titleLargeEmphasized,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.rdr_color_mode),
+                    style = MaterialTheme.typography.labelLargeEmphasized,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                ) {
+                    quickModes.forEachIndexed { idx, mode ->
+                        val lbl = when (mode) {
+                            PageColorMode.DAY -> R.string.rdr_color_day
+                            PageColorMode.SEPIA -> R.string.rdr_color_sepia
+                            PageColorMode.NIGHT -> R.string.rdr_color_night
+                            else -> R.string.rdr_color_day
+                        }
+                        ToggleButton(
+                            checked = themeConfig.colorMode == mode,
+                            onCheckedChange = { onThemeChange(themeConfig.copy(colorMode = mode)) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            shapes = when (idx) {
+                                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                quickModes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(mode.defaultBgRgb or 0xFF000000.toInt()))
+                                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), CircleShape),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = stringResource(lbl),
+                                style = MaterialTheme.typography.labelMediumEmphasized,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
 
-            // Smart auto-crop only (manual crop removed)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable { onCropChange(CropSettings(autoCrop = !cropSettings.autoCrop)) }
+                    .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(stringResource(R.string.rdr_auto_crop), style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = stringResource(R.string.rdr_smart_auto_crop),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
                 Switch(
                     checked = cropSettings.autoCrop,
-                    onCheckedChange = { enabled ->
-                        onCropChange(CropSettings(autoCrop = enabled))
-                    },
-                )
-            }
-
-            HorizontalDivider()
-
-            // Navigation mode + reading direction
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(stringResource(R.string.rdr_scroll_mode), style = MaterialTheme.typography.labelLargeEmphasized)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                ) {
-                    ToggleButton(
-                        checked = scrollMode == PageScrollMode.VERTICAL_CONTINUOUS,
-                        onCheckedChange = { onScrollModeChange(PageScrollMode.VERTICAL_CONTINUOUS) },
-                        shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
-                        modifier = Modifier.weight(1f),
-                    ) { Text(stringResource(R.string.rdr_vertical), maxLines = 1, softWrap = false) }
-                    ToggleButton(
-                        checked = scrollMode == PageScrollMode.HORIZONTAL_PAGING,
-                        onCheckedChange = { onScrollModeChange(PageScrollMode.HORIZONTAL_PAGING) },
-                        shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-                        modifier = Modifier.weight(1f),
-                    ) { Text(stringResource(R.string.rdr_horizontal), maxLines = 1, softWrap = false) }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                ) {
-                    ToggleButton(
-                        checked = readingDirection == ReadingDirection.RTL,
-                        onCheckedChange = { onDirectionChange(ReadingDirection.RTL) },
-                        shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
-                        modifier = Modifier.weight(1f),
-                    ) { Text(stringResource(R.string.rdr_rtl), maxLines = 1, softWrap = false) }
-                    ToggleButton(
-                        checked = readingDirection == ReadingDirection.LTR,
-                        onCheckedChange = { onDirectionChange(ReadingDirection.LTR) },
-                        shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-                        modifier = Modifier.weight(1f),
-                    ) { Text(stringResource(R.string.rdr_ltr), maxLines = 1, softWrap = false) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun ColorsAndBrightnessSheet(
-    themeConfig: ReaderThemeConfig,
-    brightnessOverride: Float,
-    onThemeChange: (ReaderThemeConfig) -> Unit,
-    onBrightnessChange: (Float) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    ) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
-            contentPadding = PaddingValues(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            item {
-                Text(
-                    text = stringResource(R.string.rdr_colors_sheet_title),
-                    style = MaterialTheme.typography.titleLargeEmphasized,
-                )
-            }
-
-            // Page colors
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(stringResource(R.string.rdr_color_mode), style = MaterialTheme.typography.labelLargeEmphasized)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PageColorMode.entries.forEach { mode ->
-                            val lbl = when (mode) {
-                                PageColorMode.DAY -> R.string.rdr_color_day
-                                PageColorMode.SEPIA -> R.string.rdr_color_sepia
-                                PageColorMode.NIGHT -> R.string.rdr_color_night
-                                PageColorMode.OLED -> R.string.rdr_color_oled
-                                PageColorMode.CUSTOM -> R.string.rdr_color_custom
-                            }
-                            ToggleButton(
-                                checked = themeConfig.colorMode == mode,
-                                onCheckedChange = { onThemeChange(themeConfig.copy(colorMode = mode)) },
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(14.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(mode.defaultBgRgb or 0xFF000000.toInt()))
-                                        .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(lbl))
-                            }
-                        }
-                    }
-
-                    if (themeConfig.colorMode == PageColorMode.CUSTOM) {
-                        val fgPalette = listOf(0x1E1B18, 0xE6DED2, 0xFFF8E7, 0xD1E4FF, 0xC8E6C9)
-                        val bgPalette = listOf(0xFFFFFF, 0xF5ECD7, 0x201D1A, 0x0F172A, 0x101A14)
-                        Text(stringResource(R.string.rdr_custom_fg), style = MaterialTheme.typography.labelSmall)
-                        ColorSwatchRow(
-                            colorsRgb = fgPalette,
-                            selectedRgb = themeConfig.customFontRgb,
-                            onSelect = { rgb -> onThemeChange(themeConfig.copy(customFontRgb = rgb)) },
-                        )
-                        Text(stringResource(R.string.rdr_custom_bg), style = MaterialTheme.typography.labelSmall)
-                        ColorSwatchRow(
-                            colorsRgb = bgPalette,
-                            selectedRgb = themeConfig.customBgRgb,
-                            onSelect = { rgb -> onThemeChange(themeConfig.copy(customBgRgb = rgb)) },
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(stringResource(R.string.rdr_invert_images), style = MaterialTheme.typography.bodyMedium)
-                        Switch(
-                            checked = themeConfig.invertImages,
-                            onCheckedChange = { onThemeChange(themeConfig.copy(invertImages = it)) },
-                        )
-                    }
-                }
-            }
-
-            // Brightness override + Auto (system brightness) toggle
-            item {
-                HorizontalDivider()
-                Spacer(Modifier.height(10.dp))
-                val isAutoBrightness = brightnessOverride < 0f
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(KotobyIcons.Brightness, contentDescription = null)
-                        Text(stringResource(R.string.rdr_brightness), style = MaterialTheme.typography.labelLargeEmphasized)
-                    }
-                    ToggleButton(
-                        checked = isAutoBrightness,
-                        onCheckedChange = { checked ->
-                            if (checked) onBrightnessChange(-1f)
-                            else onBrightnessChange(0.5f)
-                        },
-                    ) {
-                        Text(stringResource(R.string.rdr_brightness_auto))
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                val initial = if (isAutoBrightness) 0.5f else brightnessOverride
-                val state = remember(isAutoBrightness) { SliderState(value = initial, trackRange = 0.05f..1f) }
-                Slider(
-                    state = state,
-                    onValueChange = { v ->
-                        state.value = v
-                        onBrightnessChange(v)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
+                    onCheckedChange = { enabled -> onCropChange(CropSettings(autoCrop = enabled)) },
                 )
             }
         }
@@ -438,19 +314,11 @@ fun NavigationPanelSheet(
                         }
                     }
                     else -> {
-                        if (annotations.isEmpty()) {
+                        val topLevel = annotations.filter { !it.isReply }
+                        if (topLevel.isEmpty()) {
                             item { EmptySheetText(stringResource(R.string.rdr_no_annotations)) }
                         } else {
-                            items(annotations, key = { "${it.pageIndex}_${it.objNum}" }) { annot ->
-                                val typeLabel = when (annot.type) {
-                                    AnnotationType.HIGHLIGHT -> R.string.rdr_annot_highlight
-                                    AnnotationType.UNDERLINE -> R.string.rdr_annot_underline
-                                    AnnotationType.STRIKEOUT -> R.string.rdr_annot_strikeout
-                                    AnnotationType.STICKY_NOTE -> R.string.rdr_annot_note
-                                    AnnotationType.INK -> R.string.rdr_annot_ink
-                                    AnnotationType.INK_HIGHLIGHT -> R.string.rdr_tool_ink_highlight
-                                    AnnotationType.FREE_TEXT -> R.string.rdr_annot_freetext
-                                }
+                            items(topLevel, key = { "${it.pageIndex}_${it.objNum}" }) { annot ->
                                 ListItem(
                                     onClick = { onJumpToPage(annot.pageIndex); onDismiss() },
                                     leadingContent = {
@@ -468,7 +336,7 @@ fun NavigationPanelSheet(
                                     trailingContent = {
                                         Row {
                                             IconButton(onClick = { onDismiss(); onEditAnnotation(annot) }) {
-                                                Icon(KotobyIcons.FreeText, contentDescription = stringResource(R.string.rdr_edit_annot_title))
+                                                Icon(KotobyIcons.StickyNote, contentDescription = stringResource(R.string.rdr_annot_note))
                                             }
                                             IconButton(onClick = { onDeleteAnnotation(annot) }) {
                                                 Icon(KotobyIcons.Delete, contentDescription = stringResource(R.string.rdr_delete))
@@ -476,7 +344,7 @@ fun NavigationPanelSheet(
                                         }
                                     },
                                 ) {
-                                    Text("${stringResource(typeLabel)} · ${annot.pageIndex + 1}")
+                                    Text("${stringResource(annotTypeLabelRes(annot.type))} · ${annot.pageIndex + 1}")
                                 }
                             }
                         }
@@ -594,65 +462,6 @@ fun AnnotationEditorDialog(
             }
         },
     )
-}
-
-@Composable
-fun ReflowReadingView(
-    paragraphs: List<ReflowParagraph>,
-    themeConfig: ReaderThemeConfig,
-    fontSizeSp: Float,
-    onFontSizeChange: (Float) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val bg = Color(themeConfig.effectiveBgRgb or 0xFF000000.toInt())
-    val fg = Color(themeConfig.effectiveFontRgb or 0xFF000000.toInt())
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(bg)
-            .padding(horizontal = 22.dp, vertical = 72.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(stringResource(R.string.rdr_reflow_font_size), color = fg.copy(alpha = 0.7f), style = MaterialTheme.typography.labelMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { onFontSizeChange(fontSizeSp - 2f) }) { Text("A-", color = fg) }
-                TextButton(onClick = { onFontSizeChange(fontSizeSp + 2f) }) { Text("A+", color = fg) }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        if (paragraphs.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.rdr_reflow_empty), color = fg.copy(alpha = 0.7f))
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(bottom = 120.dp),
-            ) {
-                items(paragraphs) { p ->
-                    val dir = if (p.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
-                    CompositionLocalProvider(LocalLayoutDirection provides dir) {
-                        Text(
-                            text = p.text,
-                            color = fg,
-                            style = ReflowBodyStyle.copy(
-                                fontSize = if (p.isHeading) (fontSizeSp + 5f).sp else fontSizeSp.sp,
-                                lineHeight = if (p.isHeading) ((fontSizeSp + 5f) * 1.45f).sp else (fontSizeSp * 1.75f).sp,
-                                fontWeight = if (p.isHeading) FontWeight.Bold else FontWeight.Normal,
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable
