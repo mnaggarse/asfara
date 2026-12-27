@@ -34,9 +34,11 @@ import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
-import kotlin.math.sqrt
 import java.nio.ByteBuffer
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
  * Thread-safe session wrapping a single open PDF inside an isolated `erapdf` child process.
@@ -593,7 +595,7 @@ class PdfDocumentSession internal constructor(
         val bitmap = mutex.withLock {
             visualTextCache.get(pageIndex)?.let { return it }
             withContext(Dispatchers.IO) {
-                renderDayPageForDetectionLocked(ensureProcess(), pageIndex, targetWidthPx = 1024)
+                renderDayPageForDetectionLocked(ensureProcess(), pageIndex, targetWidthPx = 1280)
             }
         } ?: return emptyList()
 
@@ -714,7 +716,7 @@ class PdfDocumentSession internal constructor(
             }
             i += 5
         }
-        return list
+        return assignNativeTextLineKeys(list)
     }
 
     suspend fun searchDocument(query: String, maxResults: Int = 80): List<SearchHit> {
@@ -750,6 +752,7 @@ class PdfDocumentSession internal constructor(
         val lines = mutableListOf<Pair<Float, String>>()
         val current = StringBuilder()
         var currentLineTop = -1f
+        var currentLineKey = Long.MIN_VALUE
         var currentLineHeightSum = 0f
         var currentCount = 0
 
@@ -768,12 +771,19 @@ class PdfDocumentSession internal constructor(
             if (box.text == "\n") {
                 flushLine()
                 currentLineTop = -1f
+                currentLineKey = Long.MIN_VALUE
                 continue
             }
-            if (currentLineTop >= 0f && abs(box.rect.top - currentLineTop) > 0.018f) {
+            val newLine = if (box.lineKey >= 0L && currentLineKey >= 0L) {
+                box.lineKey != currentLineKey
+            } else {
+                currentLineTop >= 0f && abs(box.rect.top - currentLineTop) > 0.018f
+            }
+            if (newLine) {
                 flushLine()
             }
             currentLineTop = box.rect.top
+            currentLineKey = box.lineKey
             current.append(box.text)
             if (box.text.isNotBlank()) {
                 currentLineHeightSum += box.rect.height
@@ -1339,6 +1349,161 @@ class PdfDocumentSession internal constructor(
                 if (ch in 'A'..'Z' || ch in 'a'..'z' || ch in '\u00C0'..'\u024F') return false
             }
             return false
+        }
+
+        private fun isCombiningArabicMarkOnly(text: String): Boolean {
+            if (text.isEmpty()) return false
+            return text.all { ch ->
+                ch in '\u064B'..'\u065F' || ch == '\u0670' || ch in '\u06D6'..'\u06ED'
+            }
+        }
+
+        /**
+         * Assigns stable per-line [TextHitbox.lineKey] IDs to native PDF character/word hitboxes so
+         * closely spaced lines (< 1.8% page height) never fuse together, while inline superscripts
+         * (e.g. footnote markers "(١)") and separate tashkeel glyphs stay attached to their host line.
+         */
+        internal fun assignNativeTextLineKeys(boxes: List<TextHitbox>): List<TextHitbox> {
+            if (boxes.isEmpty()) return boxes
+            val heightSamples = boxes.asSequence()
+                .filter { b ->
+                    b.text != "\n" &&
+                        b.text.any { !it.isWhitespace() } &&
+                        !isCombiningArabicMarkOnly(b.text) &&
+                        b.rect.height in 0.004f..0.12f
+                }
+                .map { it.rect.height }
+                .sorted()
+                .toList()
+            val medCharH = if (heightSamples.isNotEmpty()) {
+                heightSamples[heightSamples.size / 2]
+            } else {
+                0.018f
+            }
+
+            val out = ArrayList<TextHitbox>(boxes.size)
+            var nextLineId = 0L
+            var activeLineId = -1L
+            var coreTop = 0f
+            var coreBottom = 0f
+            var startedWithSmallBox = false
+            var lineMinLeft = 1f
+            var lineMaxRight = 0f
+            var prevLeft = Float.NaN
+            var prevRight = Float.NaN
+            var lineDir = 0 // -1 = RTL, +1 = LTR, 0 = unknown
+
+            fun resetLine() {
+                activeLineId = -1L
+                startedWithSmallBox = false
+                lineMinLeft = 1f
+                lineMaxRight = 0f
+                prevLeft = Float.NaN
+                prevRight = Float.NaN
+                lineDir = 0
+            }
+
+            for (box in boxes) {
+                if (box.text == "\n") {
+                    out.add(box.copy(lineKey = -1L))
+                    resetLine()
+                    continue
+                }
+                val r = box.rect
+                val bh = r.height.coerceAtLeast(1e-4f)
+                val bCenterY = (r.top + r.bottom) * 0.5f
+                val isWhitespace = box.text.all { it.isWhitespace() }
+                val isCombining = !isWhitespace && isCombiningArabicMarkOnly(box.text)
+
+                if (activeLineId < 0L) {
+                    activeLineId = nextLineId++
+                    coreTop = r.top
+                    coreBottom = r.bottom
+                    startedWithSmallBox = bh < medCharH * 0.78f
+                    if (!isWhitespace) {
+                        lineMinLeft = r.left
+                        lineMaxRight = r.right
+                        prevLeft = r.left
+                        prevRight = r.right
+                        if (isFirstStrongCharRtl(box.text)) lineDir = -1
+                    }
+                    out.add(box.copy(lineKey = activeLineId))
+                    continue
+                }
+
+                if (isCombining) {
+                    out.add(box.copy(lineKey = activeLineId))
+                    continue
+                }
+
+                val coreH = (coreBottom - coreTop).coerceAtLeast(medCharH * 0.5f).coerceAtLeast(1e-4f)
+                val coreCenterY = (coreTop + coreBottom) * 0.5f
+                val overlapY = min(coreBottom, r.bottom) - max(coreTop, r.top)
+                val minH = min(coreH, bh)
+
+                // Detect reading-order carriage return (X jumping back toward the start margin).
+                val lineSpanX = (lineMaxRight - lineMinLeft).coerceAtLeast(0f)
+                val xWrapped = !isWhitespace && !prevLeft.isNaN() && lineSpanX >= medCharH * 2.5f && when {
+                    lineDir < 0 -> r.right - prevRight > max(medCharH * 2.2f, lineSpanX * 0.45f)
+                    lineDir > 0 -> prevLeft - r.left > max(medCharH * 2.2f, lineSpanX * 0.45f)
+                    else -> false
+                }
+
+                // Upgrade baseline anchor if the line opened with a leading superscript (e.g. "(١) ابن قيم...").
+                val upgradesLeadingSuperscript = startedWithSmallBox &&
+                    !xWrapped &&
+                    bh >= coreH * 1.22f &&
+                    r.top <= coreBottom + bh * 0.25f &&
+                    r.bottom >= coreTop
+
+                val isInlineSuperscript = !xWrapped &&
+                    bh <= max(coreH * 0.84f, medCharH * 0.84f) &&
+                    r.bottom >= coreTop - coreH * 0.32f &&
+                    bCenterY <= coreBottom + coreH * 0.15f &&
+                    (prevLeft.isNaN() || min( abs(r.left - prevRight), abs(prevLeft - r.right) ) <= max(0.08f, coreH * 3.2f))
+
+                val sameNormalBaseline = !xWrapped &&
+                    overlapY >= minH * 0.40f &&
+                    abs(bCenterY - coreCenterY) <= max(coreH, bh) * 0.54f
+
+                val staysOnCurrentLine = upgradesLeadingSuperscript || isInlineSuperscript || sameNormalBaseline ||
+                    (isWhitespace && abs(bCenterY - coreCenterY) <= coreH * 0.65f)
+
+                if (!staysOnCurrentLine) {
+                    resetLine()
+                    activeLineId = nextLineId++
+                    coreTop = r.top
+                    coreBottom = r.bottom
+                    startedWithSmallBox = bh < medCharH * 0.78f
+                } else if (upgradesLeadingSuperscript) {
+                    coreTop = r.top
+                    coreBottom = r.bottom
+                    startedWithSmallBox = false
+                } else if (!isWhitespace && !isInlineSuperscript && bh >= coreH * 0.80f) {
+                    // Gently blend normal-height baseline glyphs without letting superscripts pull coreTop up.
+                    coreTop = coreTop * 0.75f + r.top * 0.25f
+                    coreBottom = coreBottom * 0.75f + r.bottom * 0.25f
+                }
+
+                if (!isWhitespace) {
+                    if (lineDir == 0) {
+                        if (isFirstStrongCharRtl(box.text)) {
+                            lineDir = -1
+                        } else if (box.text.any { it in 'A'..'Z' || it in 'a'..'z' }) {
+                            lineDir = 1
+                        } else if (!prevLeft.isNaN()) {
+                            val stepX = ((r.left + r.right) - (prevLeft + prevRight)) * 0.5f
+                            if (abs(stepX) > medCharH * 0.4f) lineDir = if (stepX < 0f) -1 else 1
+                        }
+                    }
+                    lineMinLeft = min(lineMinLeft, r.left)
+                    lineMaxRight = max(lineMaxRight, r.right)
+                    prevLeft = r.left
+                    prevRight = r.right
+                }
+                out.add(box.copy(lineKey = activeLineId))
+            }
+            return out
         }
     }
 }

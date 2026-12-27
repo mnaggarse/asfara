@@ -1494,25 +1494,42 @@ private fun visualBoxesToHitboxes(
     }
 }
 
-private fun findNearestHitboxIndex(boxes: List<TextHitbox>, pt: NormalizedPoint): Int {
+internal fun findNearestHitboxIndex(boxes: List<TextHitbox>, pt: NormalizedPoint): Int {
     if (boxes.isEmpty()) return -1
-    val exact = boxes.indexOfFirst { it.text != "\n" && it.rect.contains(pt.x, pt.y, slop = 0.008f) }
-    if (exact >= 0) return exact
+    var strictBestIdx = -1
+    var strictBestScore = Float.MAX_VALUE
+    boxes.forEachIndexed { idx, box ->
+        if (box.text == "\n") return@forEachIndexed
+        val r = box.rect
+        if (pt.x in r.left..r.right && pt.y in r.top..r.bottom) {
+            val cy = (r.top + r.bottom) * 0.5f
+            val cx = (r.left + r.right) * 0.5f
+            val score = abs(pt.y - cy) * 4f + abs(pt.x - cx) * 0.25f
+            if (score < strictBestScore) {
+                strictBestScore = score
+                strictBestIdx = idx
+            }
+        }
+    }
+    if (strictBestIdx >= 0) return strictBestIdx
+
     var bestIdx = -1
     var bestDist = Float.MAX_VALUE
     boxes.forEachIndexed { idx, box ->
         if (box.text == "\n") return@forEachIndexed
+        val r = box.rect
         val dx = when {
-            pt.x < box.rect.left -> box.rect.left - pt.x
-            pt.x > box.rect.right -> pt.x - box.rect.right
+            pt.x < r.left -> r.left - pt.x
+            pt.x > r.right -> pt.x - r.right
             else -> 0f
         }
         val dy = when {
-            pt.y < box.rect.top -> box.rect.top - pt.y
-            pt.y > box.rect.bottom -> pt.y - box.rect.bottom
+            pt.y < r.top -> r.top - pt.y
+            pt.y > r.bottom -> pt.y - r.bottom
             else -> 0f
         }
-        val score = dy * 4f + dx
+        val cy = (r.top + r.bottom) * 0.5f
+        val score = dy * 6f + abs(pt.y - cy) * 0.45f + dx
         if (score < bestDist) {
             bestDist = score
             bestIdx = idx
@@ -1531,9 +1548,17 @@ private fun expandToWord(boxes: List<TextHitbox>, index: Int, isVisualOnly: Bool
     return s..e
 }
 
-private fun isLineRtl(boxes: List<TextHitbox>, index: Int): Boolean {
+internal fun isLineRtl(boxes: List<TextHitbox>, index: Int): Boolean {
     val ref = boxes.getOrNull(index) ?: return false
-    val lineBoxes = boxes.filter { it.text != "\n" && abs(it.rect.top - ref.rect.top) < 0.018f }
+    val refCy = (ref.rect.top + ref.rect.bottom) * 0.5f
+    val yTol = max(0.006f, ref.rect.height * 0.55f)
+    val lineBoxes = boxes.filter { b ->
+        b.text != "\n" && if (ref.lineKey >= 0L && b.lineKey >= 0L) {
+            b.lineKey == ref.lineKey
+        } else {
+            abs(((b.rect.top + b.rect.bottom) * 0.5f) - refCy) < yTol
+        }
+    }
     for (b in lineBoxes) {
         for (ch in b.text) {
             if (ch in '\u0600'..'\u06FF' || ch in '\u0750'..'\u077F' ||
@@ -1544,8 +1569,13 @@ private fun isLineRtl(boxes: List<TextHitbox>, index: Int): Boolean {
         }
     }
     val next = boxes.getOrNull(index + 1)
-    if (next != null && next.text != "\n" && abs(next.rect.top - ref.rect.top) < 0.018f) {
-        return next.rect.left < ref.rect.left
+    if (next != null && next.text != "\n") {
+        val sameLine = if (ref.lineKey >= 0L && next.lineKey >= 0L) {
+            next.lineKey == ref.lineKey
+        } else {
+            abs(((next.rect.top + next.rect.bottom) * 0.5f) - refCy) < yTol
+        }
+        if (sameLine) return next.rect.left < ref.rect.left
     }
     return false
 }
@@ -1598,7 +1628,7 @@ private fun buildPendingSelection(
     )
 }
 
-private fun mergeHitboxesToLines(
+internal fun mergeHitboxesToLines(
     boxes: List<TextHitbox>,
     isVisualOnly: Boolean = false,
 ): Pair<List<NormalizedRect>, String> {
@@ -1621,23 +1651,140 @@ private fun mergeHitboxesToLines(
     val filtered = boxes.filter { it.text != "\n" }
     if (filtered.isEmpty()) return emptyList<NormalizedRect>() to ""
 
-    val lines = mutableListOf<MutableList<TextHitbox>>()
-    for (box in filtered) {
-        val lastLine = lines.lastOrNull()
-        if (lastLine != null && abs(lastLine.first().rect.top - box.rect.top) < 0.018f) {
-            lastLine.add(box)
-        } else {
-            lines.add(mutableListOf(box))
+    val lines = if (filtered.all { it.lineKey >= 0L }) {
+        val grouped = LinkedHashMap<Long, MutableList<TextHitbox>>()
+        for (box in filtered) {
+            grouped.getOrPut(box.lineKey) { mutableListOf() }.add(box)
         }
+        grouped.values.toList()
+    } else {
+        groupUnkeyedNativeHitboxesIntoLines(filtered)
     }
-    val rects = lines.map { line ->
+
+    val rawRects = lines.map { line ->
         NormalizedRect(
             left = line.minOf { it.rect.left },
             top = line.minOf { it.rect.top },
             right = line.maxOf { it.rect.right },
             bottom = line.maxOf { it.rect.bottom },
         )
+    }.toMutableList()
+
+    // Prevent superscript/tashkeel protrusions on adjacent selected lines from overlapping vertically.
+    for (i in 0 until rawRects.size - 1) {
+        val upper = rawRects[i]
+        val lower = rawRects[i + 1]
+        val upperCy = (upper.top + upper.bottom) * 0.5f
+        val lowerCy = (lower.top + lower.bottom) * 0.5f
+        if (lowerCy > upperCy && upper.bottom > lower.top) {
+            val mid = ((upper.bottom + lower.top) * 0.5f).coerceIn(upper.top, lower.bottom)
+            rawRects[i] = upper.copy(bottom = max(upper.top, mid))
+            rawRects[i + 1] = lower.copy(top = min(lower.bottom, mid))
+        }
     }
+
     val text = lines.joinToString("\n") { line -> line.joinToString("") { it.text }.trim() }.trim()
-    return rects to text
+    return rawRects to text
+}
+
+private fun groupUnkeyedNativeHitboxesIntoLines(filtered: List<TextHitbox>): List<List<TextHitbox>> {
+    val heights = filtered.asSequence()
+        .filter { b -> b.text.any { !it.isWhitespace() } && b.rect.height in 0.004f..0.12f }
+        .map { it.rect.height }
+        .sorted()
+        .toList()
+    val medH = if (heights.isNotEmpty()) heights[heights.size / 2] else 0.018f
+
+    val lines = mutableListOf<MutableList<TextHitbox>>()
+    var coreTop = 0f
+    var coreBottom = 0f
+    var startedSmall = false
+    var minL = 1f
+    var maxR = 0f
+    var prevL = Float.NaN
+    var prevR = Float.NaN
+    var dir = 0
+
+    for (box in filtered) {
+        val r = box.rect
+        val bh = r.height.coerceAtLeast(1e-4f)
+        val cy = (r.top + r.bottom) * 0.5f
+        val isWs = box.text.all { it.isWhitespace() }
+        val isMark = !isWs && box.text.all { ch ->
+            ch in '\u064B'..'\u065F' || ch == '\u0670' || ch in '\u06D6'..'\u06ED'
+        }
+        val current = lines.lastOrNull()
+        if (current == null) {
+            lines.add(mutableListOf(box))
+            coreTop = r.top
+            coreBottom = r.bottom
+            startedSmall = bh < medH * 0.78f
+            if (!isWs) {
+                minL = r.left
+                maxR = r.right
+                prevL = r.left
+                prevR = r.right
+                if (box.text.any { it in '\u0600'..'\u06FF' || it in '\uFB50'..'\uFEFC' }) dir = -1
+                else if (box.text.any { it in 'A'..'Z' || it in 'a'..'z' }) dir = 1
+            }
+            continue
+        }
+        if (isMark) {
+            current.add(box)
+            continue
+        }
+        val coreH = (coreBottom - coreTop).coerceAtLeast(medH * 0.5f).coerceAtLeast(1e-4f)
+        val coreCy = (coreTop + coreBottom) * 0.5f
+        val overlapY = min(coreBottom, r.bottom) - max(coreTop, r.top)
+        val spanX = (maxR - minL).coerceAtLeast(0f)
+        val xWrapped = !isWs && !prevL.isNaN() && spanX >= medH * 2.5f && when {
+            dir < 0 -> r.right - prevR > max(medH * 2.2f, spanX * 0.45f)
+            dir > 0 -> prevL - r.left > max(medH * 2.2f, spanX * 0.45f)
+            else -> false
+        }
+        val upgradesSmall = startedSmall && !xWrapped && bh >= coreH * 1.22f &&
+            r.top <= coreBottom + bh * 0.25f && r.bottom >= coreTop
+        val isSuperscript = !xWrapped && bh <= max(coreH * 0.84f, medH * 0.84f) &&
+            r.bottom >= coreTop - coreH * 0.32f && cy <= coreBottom + coreH * 0.15f &&
+            (prevL.isNaN() || min(abs(r.left - prevR), abs(prevL - r.right)) <= max(0.08f, coreH * 3.2f))
+        val sameBase = !xWrapped && overlapY >= min(coreH, bh) * 0.40f &&
+            abs(cy - coreCy) <= max(coreH, bh) * 0.54f
+
+        if (upgradesSmall || isSuperscript || sameBase || (isWs && abs(cy - coreCy) <= coreH * 0.65f)) {
+            current.add(box)
+            if (upgradesSmall) {
+                coreTop = r.top
+                coreBottom = r.bottom
+                startedSmall = false
+            } else if (!isWs && !isSuperscript && bh >= coreH * 0.80f) {
+                coreTop = coreTop * 0.75f + r.top * 0.25f
+                coreBottom = coreBottom * 0.75f + r.bottom * 0.25f
+            }
+        } else {
+            lines.add(mutableListOf(box))
+            coreTop = r.top
+            coreBottom = r.bottom
+            startedSmall = bh < medH * 0.78f
+            minL = 1f
+            maxR = 0f
+            prevL = Float.NaN
+            prevR = Float.NaN
+            dir = 0
+        }
+        if (!isWs) {
+            if (dir == 0) {
+                if (box.text.any { it in '\u0600'..'\u06FF' || it in '\uFB50'..'\uFEFC' }) dir = -1
+                else if (box.text.any { it in 'A'..'Z' || it in 'a'..'z' }) dir = 1
+                else if (!prevL.isNaN()) {
+                    val stepX = ((r.left + r.right) - (prevL + prevR)) * 0.5f
+                    if (abs(stepX) > medH * 0.4f) dir = if (stepX < 0f) -1 else 1
+                }
+            }
+            minL = min(minL, r.left)
+            maxR = max(maxR, r.right)
+            prevL = r.left
+            prevR = r.right
+        }
+    }
+    return lines
 }

@@ -4,6 +4,7 @@ import com.mnaggarse.kotoby.core.model.AnnotationType
 import com.mnaggarse.kotoby.core.model.NormalizedPoint
 import com.mnaggarse.kotoby.core.model.NormalizedRect
 import com.mnaggarse.kotoby.core.model.PdfAnnotation
+import com.mnaggarse.kotoby.core.model.TextHitbox
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -228,5 +229,39 @@ class AnnotationGeometryTest {
             NormalizedPoint(0.51f, 0.502f),
         )
         assertEquals(tiny, AnnotationGeometry.straightenIfNearLine(tiny, widthPt = 595f, heightPt = 842f))
+    }
+
+    @Test
+    fun findNearestHitboxIndex_doesNotStealTouchFromUpperHalfOfCloselySpacedLine() {
+        // Line 0 bottom = 0.342f; Line 1 top = 0.345f (only 0.003f gap, < old 0.008f slop!).
+        val boxes = listOf(
+            TextHitbox(NormalizedRect(0.60f, 0.312f, 0.78f, 0.342f), "المؤلف", lineKey = 0L),
+            TextHitbox(NormalizedRect(0.79f, 0.345f, 0.88f, 0.375f), "في", lineKey = 1L),
+            TextHitbox(NormalizedRect(0.60f, 0.345f, 0.77f, 0.375f), "الإجابة", lineKey = 1L),
+        )
+        // Touch inside upper part of "الإجابة" on Line 1 (y = 0.348f, which was within 0.006f of Line 0!)
+        val directHit = findNearestHitboxIndex(boxes, NormalizedPoint(0.70f, 0.348f))
+        assertEquals("Must hit Line 1 word, not Line 0 above it", 2, directHit)
+
+        // Touch in the inter-word space between "في" and "الإجابة" on Line 1 (x = 0.78f, y = 0.356f),
+        // directly beneath "المؤلف" on Line 0 (which spans x = 0.60..0.78)!
+        val spaceHit = findNearestHitboxIndex(boxes, NormalizedPoint(0.78f, 0.356f))
+        assertTrue("Touch in word space on Line 1 must stay on Line 1, got idx=$spaceHit", spaceHit in 1..2)
+    }
+
+    @Test
+    fun mergeHitboxesToLines_keepsTightLinesSeparateWithSuperscript() {
+        val boxes = listOf(
+            TextHitbox(NormalizedRect(0.75f, 0.500f, 0.88f, 0.511f), "السطر "),
+            TextHitbox(NormalizedRect(0.20f, 0.500f, 0.74f, 0.511f), "الأول"),
+            // Second line only 0.013f below first line (< old 0.018f threshold), with inline superscript "(١)"
+            TextHitbox(NormalizedRect(0.76f, 0.513f, 0.88f, 0.524f), "الأخرى"),
+            TextHitbox(NormalizedRect(0.72f, 0.507f, 0.75f, 0.515f), "(١) "),
+            TextHitbox(NormalizedRect(0.20f, 0.513f, 0.71f, 0.524f), "ولكن"),
+        )
+        val (rects, text) = mergeHitboxesToLines(boxes, isVisualOnly = false)
+        assertEquals("Expected 2 separate line rects, got: $rects", 2, rects.size)
+        assertTrue("Adjacent line rects must not overlap vertically", rects[0].bottom <= rects[1].top + 1e-4f)
+        assertEquals("السطر الأول\nالأخرى(١) ولكن", text)
     }
 }
