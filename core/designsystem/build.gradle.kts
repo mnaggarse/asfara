@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "com.mnaggarse.kotoby.core.designsystem"
+    namespace = "com.mnaggarse.asfara.core.designsystem"
     compileSdk = 37
 
     defaultConfig {

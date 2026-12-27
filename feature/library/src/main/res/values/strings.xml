@@ -1,5 +1,5 @@
 <resources>
-    <string name="lib_title">Kotoby</string>
+    <string name="lib_title">Asfara</string>
     <string name="lib_search_hint">Search books…</string>
     <string name="lib_read_again">Read again</string>
     <string name="lib_page_of">Page %1$d of %2$d</string>
@@ -22,7 +22,7 @@
     <string name="lib_rename">Rename</string>
     <string name="lib_remove_from_library">Remove from library</string>
     <string name="lib_remove_confirm_title">Remove from library?</string>
-    <string name="lib_remove_confirm_body">This only removes the book from Kotoby. The original PDF file on your device stays untouched.</string>
+    <string name="lib_remove_confirm_body">This only removes the book from Asfara. The original PDF file on your device stays untouched.</string>
     <string name="lib_delete_collection_confirm_title">Delete collection?</string>
     <string name="lib_delete_collection_confirm_body">Delete \"%1$s\"? Your books will remain in your library.</string>
     <string name="lib_cancel">Cancel</string>

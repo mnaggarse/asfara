@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.mnaggarse.kotoby.core.datastore"
+    namespace = "com.mnaggarse.asfara.core.datastore"
     compileSdk = 37
 
     defaultConfig {

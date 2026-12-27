@@ -90,7 +90,7 @@ val buildEraPdfExecutable = tasks.register<Exec>("buildEraPdfExecutable") {
 }
 
 android {
-    namespace = "com.mnaggarse.kotoby.core.readerengine"
+    namespace = "com.mnaggarse.asfara.core.readerengine"
     compileSdk = 37
     ndkVersion = requiredNdkVersion
 

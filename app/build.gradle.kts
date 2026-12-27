@@ -7,11 +7,11 @@ plugins {
 }
 
 android {
-    namespace = "com.mnaggarse.kotoby"
+    namespace = "com.mnaggarse.asfara"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.mnaggarse.kotoby"
+        applicationId = "com.mnaggarse.asfara"
         minSdk = 24
         targetSdk = 37
         versionCode = 1

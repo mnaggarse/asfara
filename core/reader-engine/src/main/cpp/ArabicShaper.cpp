@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <unordered_map>
 
-namespace kotoby {
+namespace asfara {
 
 namespace {
 
@@ -475,4 +475,4 @@ std::vector<std::string> wrapUtf8Text(const std::string& utf8, int maxCharsPerLi
     return lines;
 }
 
-} // namespace kotoby
+} // namespace asfara

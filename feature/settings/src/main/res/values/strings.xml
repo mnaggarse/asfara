@@ -54,13 +54,13 @@
     <string name="set_straighten_highlighter_desc">Snap near-straight highlighter strokes into clean straight lines</string>
     <string name="set_annot_author">Author name</string>
     <string name="set_annot_author_desc">Written to the PDF /T field on annotations</string>
-    <string name="set_annot_author_hint">Kotoby</string>
+    <string name="set_annot_author_hint">Asfara</string>
     <string name="set_save">Save</string>
     <string name="set_cancel">Cancel</string>
     <string name="set_section_about">About</string>
     <string name="set_version">Version %1$s</string>
     <string name="set_licenses">Open source licenses</string>
     <string name="set_licenses_desc">OpenReadEra / erapdf (AGPL-3.0) · IBM Plex Sans Arabic (SIL OFL 1.1)</string>
-    <string name="set_licenses_body">Kotoby uses the following open-source software:\n\n• The OpenReadEra Project (EraPDF / MuPDF / orecrop / FreeType / libjpeg-turbo / jbig2dec / OpenJPEG)\nLicensed under GNU AGPL-3.0-or-later. Source origin: https://readera.org/book-reader/OpenReadEra\nRuns in an isolated native subprocess.\n\n• IBM Plex Sans Arabic\nLicensed under SIL Open Font License 1.1.\n\n• AndroidX, Jetpack Compose Material 3 Expressive, Room, DataStore &amp; Hilt\nLicensed under Apache License 2.0.</string>
+    <string name="set_licenses_body">Asfara uses the following open-source software:\n\n• The OpenReadEra Project (EraPDF / MuPDF / orecrop / FreeType / libjpeg-turbo / jbig2dec / OpenJPEG)\nLicensed under GNU AGPL-3.0-or-later. Source origin: https://readera.org/book-reader/OpenReadEra\nRuns in an isolated native subprocess.\n\n• IBM Plex Sans Arabic\nLicensed under SIL Open Font License 1.1.\n\n• AndroidX, Jetpack Compose Material 3 Expressive, Room, DataStore &amp; Hilt\nLicensed under Apache License 2.0.</string>
     <string name="set_close">Close</string>
 </resources>

@@ -1,4 +1,4 @@
-# كتبي — Kotoby
+# أسفارا — Asfara
 
 <div align="center">
 
@@ -34,10 +34,10 @@
 
 ## فكرة المشروع
 
-**كتبي (`Kotoby`)** هو تطبيق أندرويد مفتوح المصدر لقراءة وإدارة كتب PDF بأسلوب تصميم عصري (**Material 3 Expressive**)، يركز على ثلاث ركائز أساسية:
+**أسفارا (`Asfara`)** هو تطبيق أندرويد مفتوح المصدر لقراءة وإدارة كتب PDF بأسلوب تصميم عصري (**Material 3 Expressive**)، يركز على ثلاث ركائز أساسية:
 
 1. **سرعة واستقرار القراءة**: الاعتماد على محرك **OpenReadEra (`erapdf` / MuPDF / `orecrop`)** في عملية منفصلة معزولة (**Subprocess**) حتى لا يؤثر أي خطأ في معالجة ملف PDF معقد أو تالف على استقرار التطبيق نفسه.
-2. **تظليل وتعليقات قياسية متوافقة مع الجميع**: بدلاً من تخزين التظليلات في قاعدة بيانات داخل التطبيق فقط، يحفظ **كتبي** كل تظليل وملاحظة ورسم ونص عربي **داخل ملف الـ PDF نفسه** وفق معيار **ISO 32000-1** بحيث تظهر وتعمل مباشرةً عند فتح الملف في تطبيقات مثل **Xodo** و**Adobe Acrobat** و**Chrome**.
+2. **تظليل وتعليقات قياسية متوافقة مع الجميع**: بدلاً من تخزين التظليلات في قاعدة بيانات داخل التطبيق فقط، يحفظ **أسفارا** كل تظليل وملاحظة ورسم ونص عربي **داخل ملف الـ PDF نفسه** وفق معيار **ISO 32000-1** بحيث تظهر وتعمل مباشرةً عند فتح الملف في تطبيقات مثل **Xodo** و**Adobe Acrobat** و**Chrome**.
 3. **تجربة عربية أصيلة**: دعم كامل لاتجاه **RTL**، خط **IBM Plex Sans Arabic** في الواجهة وفي تعليقات **FreeText** داخل ملفات PDF عبر تشكيل الحروف العربية وتضمين الخط (`Type0 / Identity-H`)، وبحث يدعم تطبيع الأحرف العربية وإزالة التشكيل.
 
 ---
@@ -143,9 +143,9 @@ flowchart TD
     Eng -->|"FIFO Pipes + AF_UNIX SCM_RIGHTS"| Sub["liberapdf.so (Isolated OpenReadEra Process)"]
 ```
 
-- **`:app`**: نقطة الدخول `KotobyApp` (`@HiltAndroidApp`) و`MainActivity` (`AppCompatActivity` لدعم تغيير اللغة الفوري)، والتنقل الآمن بالأنواع (`Navigation Compose`) بين `LibraryRoute` و`ReaderRoute(bookId)` و`SettingsRoute`، ومعالجة `ACTION_VIEW`.
+- **`:app`**: نقطة الدخول `AsfaraApp` (`@HiltAndroidApp`) و`MainActivity` (`AppCompatActivity` لدعم تغيير اللغة الفوري)، والتنقل الآمن بالأنواع (`Navigation Compose`) بين `LibraryRoute` و`ReaderRoute(bookId)` و`SettingsRoute`، ومعالجة `ACTION_VIEW`.
 - **`:core:model`**: نماذج النطاق النقية (Kotlin JVM بدون اعتماديات Android) + اختبارات وحدة.
-- **`:core:designsystem`**: نظام التصميم `KotobyTheme` المبني على `MaterialExpressiveTheme` و`MotionScheme.expressive()`، الألوان، الخطوط (`IBM Plex Sans Arabic` + `*Emphasized`)، الأشكال (`largeIncreased`, `extraLargeIncreased`)، الأيقونات المخصصة الخفيفة (`KotobyIcons`)، والمكونات المشتركة.
+- **`:core:designsystem`**: نظام التصميم `AsfaraTheme` المبني على `MaterialExpressiveTheme` و`MotionScheme.expressive()`، الألوان، الخطوط (`IBM Plex Sans Arabic` + `*Emphasized`)، الأشكال (`largeIncreased`, `extraLargeIncreased`)، الأيقونات المخصصة الخفيفة (`AsfaraIcons`)، والمكونات المشتركة.
 - **`:core:database`**: قاعدة بيانات **Room** (`BookEntity`, `CollectionEntity`, `BookCollectionCrossRef`, `BookmarkEntity`) و`RoomLibraryRepository`.
 - **`:core:datastore`**: مستودع الإعدادات عبر **Preferences DataStore**.
 - **`:core:reader-engine`**: جسر **IPC** (`StProtocol`, `EraPdfProcess`) وإدارة الجلسات (`PdfDocumentSession`, `PdfEngineManager`) ومهمة Gradle (`buildEraPdfExecutable`) التي تبني `erapdf` وتدمجه كـ `lib/arm64-v8a/liberapdf.so`.
@@ -158,13 +158,13 @@ flowchart TD
 ## هيكل المشروع
 
 ```text
-Kotoby/
+Asfara/
 ├── app/
 │   ├── build.gradle.kts
 │   └── src/main/
 │       ├── AndroidManifest.xml
-│       ├── kotlin/com/mnaggarse/kotoby/
-│       │   ├── KotobyApp.kt
+│       ├── kotlin/com/mnaggarse/asfara/
+│       │   ├── AsfaraApp.kt
 │       │   └── MainActivity.kt
 │       └── res/ (values, values-ar, mipmap-*, drawable)
 ├── core/
@@ -178,12 +178,12 @@ Kotoby/
 │   │   └── src/main/
 │   │       ├── kotlin/.../core/designsystem/
 │   │       │   ├── components/ExpressiveComponents.kt
-│   │       │   ├── icons/KotobyIcons.kt
+│   │       │   ├── icons/AsfaraIcons.kt
 │   │       │   └── theme/{Color,Shape,Theme,Type}.kt
 │   │       └── res/font/ibm_plex_sans_arabic_{regular,medium,semibold,bold}.ttf
 │   ├── database/
 │   │   └── src/main/kotlin/.../core/database/
-│   │       ├── KotobyDatabase.kt
+│   │       ├── AsfaraDatabase.kt
 │   │       ├── dao/Daos.kt
 │   │       ├── di/DatabaseModule.kt
 │   │       ├── entity/Entities.kt
@@ -267,8 +267,8 @@ Kotoby/
 
 ### 1. استنساخ المشروع
 ```bash
-git clone git@github.com:mnaggarse/kotoby.git
-cd kotoby
+git clone git@github.com:mnaggarse/asfara.git
+cd asfara
 ```
 
 ### 2. ضبط مسار SDK وNDK

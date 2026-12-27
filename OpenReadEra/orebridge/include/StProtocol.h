@@ -130,7 +130,7 @@
 #define CMD_REQ_CALCULATE_COLONTITLES_TEXT 92
 #define CMD_RES_CALCULATE_COLONTITLES_TEXT 93
 
-// Kotoby PDF Annotations, Metadata & Saving extensions
+// Asfara PDF Annotations, Metadata & Saving extensions
 #define CMD_REQ_PDF_GET_ANNOTS      94
 #define CMD_RES_PDF_GET_ANNOTS      95
 #define CMD_REQ_PDF_ADD_ANNOT       96

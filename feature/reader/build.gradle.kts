@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "com.mnaggarse.kotoby.feature.reader"
+    namespace = "com.mnaggarse.asfara.feature.reader"
     compileSdk = 37
 
     defaultConfig {

@@ -1,0 +1,487 @@
+package com.mnaggarse.asfara.core.readerengine
+
+import com.mnaggarse.asfara.core.model.NormalizedRect
+import com.mnaggarse.asfara.core.model.TextHitbox
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.roundToInt
+
+class ScannedTextBoxDetectorTest {
+
+    private val detector = ScannedTextBoxDetector()
+
+    private fun blankPage(w: Int, h: Int, rgb: Int = 0xFFFFFF): IntArray =
+        IntArray(w * h) { rgb }
+
+    private fun fillRect(pixels: IntArray, w: Int, h: Int, x0: Int, y0: Int, x1: Int, y1: Int, rgb: Int) {
+        val sx = x0.coerceIn(0, w - 1)
+        val ex = x1.coerceIn(0, w - 1)
+        val sy = y0.coerceIn(0, h - 1)
+        val ey = y1.coerceIn(0, h - 1)
+        for (y in sy..ey) {
+            val row = y * w
+            for (x in sx..ex) {
+                pixels[row + x] = rgb
+            }
+        }
+    }
+
+    @Test
+    fun blankAndSolidDarkPagesReturnEmpty() {
+        assertTrue(detector.detectFromArgb(blankPage(400, 600, 0xFFFFFF), 400, 600).isEmpty())
+        assertTrue(detector.detectFromArgb(blankPage(400, 600, 0x101010), 400, 600).isEmpty())
+        assertTrue(detector.detectFromArgb(blankPage(10, 10, 0xFFFFFF), 10, 10).isEmpty())
+    }
+
+    @Test
+    fun detectsWordsAcrossUnevenYellowedScan() {
+        val w = 600
+        val h = 400
+        val pixels = IntArray(w * h)
+        // Uneven yellowed gradient paper (bright left, shaded right)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val shade = (242 - (x * 55) / w - (y * 15) / h).coerceIn(150, 250)
+                pixels[y * w + x] = (shade shl 16) or ((shade - 6) shl 8) or (shade - 18)
+            }
+        }
+        val ink = 0x202020
+        // Line 0: 3 words (height 20px, spaces 16px)
+        fillRect(pixels, w, h, 80, 70, 160, 89, ink)
+        fillRect(pixels, w, h, 178, 70, 270, 89, ink)
+        fillRect(pixels, w, h, 288, 70, 390, 89, ink)
+        // Line 1: 2 words
+        fillRect(pixels, w, h, 80, 130, 180, 149, ink)
+        fillRect(pixels, w, h, 200, 130, 320, 149, ink)
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        assertEquals("Expected 5 words across 2 lines, got: $boxes", 5, boxes.size)
+        assertTrue(boxes.all { it.rect.left in 0f..1f && it.rect.right in 0f..1f && it.rect.width > 0f })
+        assertTrue(boxes.all { it.rect.top in 0f..1f && it.rect.bottom in 0f..1f && it.rect.height > 0f })
+
+        val lines = boxes.groupBy { Triple(it.bandIndex, it.columnLeft, it.lineIndex) }.values.toList()
+        assertEquals(2, lines.size)
+        assertEquals(3, lines[0].size)
+        assertEquals(2, lines[1].size)
+    }
+
+    @Test
+    fun absorbsArabicDotsAndDiacriticsAndBridgesIntraWordGaps() {
+        val w = 600
+        val h = 300
+        val pixels = blankPage(w, h, 0xFAFAFA)
+        val ink = 0x111111
+
+        // Single Arabic-style word split internally by a tiny 3px non-connecting letter gap (e.g. ا / ر / و)
+        fillRect(pixels, w, h, 120, 120, 165, 138, ink)
+        fillRect(pixels, w, h, 169, 120, 210, 138, ink) // 3px gap inside word
+        // Dots above and below the word (3x3 px, separated by 3px)
+        fillRect(pixels, w, h, 135, 113, 138, 116, ink)
+        fillRect(pixels, w, h, 185, 142, 188, 145, ink)
+
+        // Separate word after an 18px word space
+        fillRect(pixels, w, h, 229, 120, 290, 138, ink)
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        assertEquals("Expected 2 words on 1 line with absorbed dots, got: $boxes", 2, boxes.size)
+        val firstWord = boxes.minBy { it.rect.left }
+        // First word should cover both inner sub-word glyphs and vertical dot bounds.
+        assertTrue(firstWord.rect.top <= 114f / h)
+        assertTrue(firstWord.rect.bottom >= 145f / h)
+        assertTrue(firstWord.rect.right >= 209f / w)
+    }
+
+    @Test
+    fun suppressesSinglePixelDustAndThinLongPageBorders() {
+        val w = 600
+        val h = 500
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x151515
+
+        // Thin page frame borders (2px thick, spanning > 60% of page)
+        fillRect(pixels, w, h, 40, 30, 560, 31, ink)
+        fillRect(pixels, w, h, 40, 468, 560, 469, ink)
+        fillRect(pixels, w, h, 40, 30, 41, 469, ink)
+        fillRect(pixels, w, h, 559, 30, 560, 469, ink)
+
+        // Isolated 1-pixel dust specks
+        pixels[100 * w + 100] = ink
+        pixels[220 * w + 310] = ink
+        pixels[350 * w + 480] = ink
+
+        // Two actual words inside the frame
+        fillRect(pixels, w, h, 150, 200, 240, 219, ink)
+        fillRect(pixels, w, h, 260, 200, 350, 219, ink)
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        assertEquals("Expected only the 2 real words, got: $boxes", 2, boxes.size)
+    }
+
+    @Test
+    fun splitsTwoColumnBodyBelowFullWidthHeader() {
+        val w = 800
+        val h = 600
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x101010
+
+        // Band 0: Full-width header / title spanning across center
+        fillRect(pixels, w, h, 200, 40, 380, 62, ink)
+        fillRect(pixels, w, h, 410, 40, 590, 62, ink)
+
+        // Band 1: Two distinct columns separated by wide 100px center gutter (x=350..450)
+        for (line in 0..3) {
+            val y = 140 + line * 48
+            // Left column
+            fillRect(pixels, w, h, 80, y, 200, y + 18, ink)
+            fillRect(pixels, w, h, 216, y, 330, y + 18, ink)
+            // Right column
+            fillRect(pixels, w, h, 470, y, 590, y + 18, ink)
+            fillRect(pixels, w, h, 606, y, 720, y + 18, ink)
+        }
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        val header = boxes.filter { it.bandIndex == 0 }
+        val body = boxes.filter { it.bandIndex == 1 }
+        assertEquals(2, header.size)
+        assertEquals(16, body.size)
+        val distinctCols = body.map { it.columnLeft }.distinct()
+        assertEquals("Expected 2 distinct column buckets, got: $distinctCols", 2, distinctCols.size)
+    }
+
+    @Test
+    fun ignoresLargeSolidGraphicBlock() {
+        val w = 600
+        val h = 600
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x111111
+
+        // Giant solid illustration (> 22% of page height)
+        fillRect(pixels, w, h, 100, 60, 500, 240, ink)
+        // Text line below
+        fillRect(pixels, w, h, 120, 320, 230, 339, ink)
+        fillRect(pixels, w, h, 250, 320, 360, 339, ink)
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        assertEquals("Expected only the 2 caption words, got: $boxes", 2, boxes.size)
+        assertTrue(boxes.all { it.rect.top > 0.45f })
+    }
+
+    @Test
+    fun splitsLinesBridgedByHeavyArabicTashkeel() {
+        val w = 800
+        val h = 500
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x111111
+
+        // 3 densely vowelized Arabic-style lines with ZERO completely white row between lines:
+        // baselines at y=100..115, 142..157, 184..199 bridged by sparse fatha/kasra/shadda marks.
+        val baselines = listOf(100, 142, 184)
+        for (by in baselines) {
+            // 3 words per line (spaces = 20px)
+            fillRect(pixels, w, h, 100, by, 260, by + 15, ink)
+            fillRect(pixels, w, h, 280, by, 440, by + 15, ink)
+            fillRect(pixels, w, h, 460, by, 640, by + 15, ink)
+            // Dense upper tashkeel (above baseline by 13px)
+            for (x in listOf(120, 190, 310, 390, 500, 580)) {
+                fillRect(pixels, w, h, x, by - 13, x + 7, by - 4, ink)
+            }
+            // Dense lower tashkeel (below baseline by 13px) bridging right into next line's upper marks
+            for (x in listOf(140, 220, 330, 410, 520, 600)) {
+                fillRect(pixels, w, h, x, by + 19, x + 7, by + 29, ink)
+            }
+        }
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        val lines = boxes.groupBy { Triple(it.bandIndex, it.columnLeft, it.lineIndex) }.values.toList()
+        assertEquals("Expected 3 separate lines despite bridging tashkeel, got: $lines", 3, lines.size)
+        assertEquals("Expected 9 words (3 per line), got: $boxes", 9, boxes.size)
+        assertTrue(lines.all { it.size == 3 })
+    }
+
+    @Test
+    fun splitsContinuouslyTouchingVowelizedLinesViaValleyDetection() {
+        val w = 800
+        val h = 500
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x111111
+
+        // 3 lines where vertical tashkeel/descender stems connect baseline-to-baseline with NO empty rows.
+        val baselines = listOf(100, 140, 180)
+        for (by in baselines) {
+            fillRect(pixels, w, h, 100, by, 260, by + 15, ink)
+            fillRect(pixels, w, h, 280, by, 440, by + 15, ink)
+            fillRect(pixels, w, h, 460, by, 640, by + 15, ink)
+            if (by < 180) {
+                for (x in listOf(130, 210, 320, 400, 510, 590)) {
+                    fillRect(pixels, w, h, x, by + 16, x + 6, by + 39, ink)
+                }
+            }
+        }
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        val lines = boxes.groupBy { Triple(it.bandIndex, it.columnLeft, it.lineIndex) }.values.toList()
+        assertEquals("Expected 3 separate lines from continuously bridged block, got: $lines", 3, lines.size)
+        assertEquals("Expected 9 words (3 per line), got: $boxes", 9, boxes.size)
+        assertTrue(lines.all { it.size == 3 })
+    }
+
+    @Test
+    fun attachesLowerAndUpperTashkeelToTheirOwnLine() {
+        val w = 600
+        val h = 400
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x111111
+
+        // Line 0 baseline (100..114) + lower kasra (119..122)
+        fillRect(pixels, w, h, 120, 100, 300, 114, ink)
+        fillRect(pixels, w, h, 190, 119, 200, 122, ink)
+
+        // Small 2px white gap (123..124)
+
+        // Line 1 upper fatha (125..128) + baseline (133..147)
+        fillRect(pixels, w, h, 190, 125, 200, 128, ink)
+        fillRect(pixels, w, h, 120, 133, 300, 147, ink)
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        val lines = boxes.groupBy { Triple(it.bandIndex, it.columnLeft, it.lineIndex) }
+            .values
+            .sortedBy { grp -> grp.minOf { it.rect.top } }
+        assertEquals("Expected 2 lines, got: $lines", 2, lines.size)
+        val line0BottomPx = lines[0].maxOf { it.rect.bottom } * h
+        val line1TopPx = lines[1].minOf { it.rect.top } * h
+        assertTrue("Line 0 must stop before line 1 upper fatha, got bottom=$line0BottomPx", line0BottomPx <= 125f)
+        assertTrue("Line 1 must include its own upper fatha, got top=$line1TopPx", line1TopPx <= 126f)
+    }
+
+    @Test
+    fun doesNotExtendShortLineIntoEmptyAreaFromPeekingNeighborOrEdgeStrip() {
+        val w = 800
+        val h = 500
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x111111
+
+        // Dark vertical scanner edge strip on the far left (x=0..4)
+        fillRect(pixels, w, h, 0, 80, 4, 240, ink)
+
+        // Line 0 (short RTL paragraph-end line): real text ONLY on right half (x=460..720)
+        fillRect(pixels, w, h, 460, 100, 570, 115, ink)
+        fillRect(pixels, w, h, 590, 100, 720, 115, ink)
+        // Lower diacritic of Line 0 inside its right half
+        fillRect(pixels, w, h, 520, 120, 528, 123, ink)
+
+        // Line 1 (full-width line below): spans x=100..720, with tall ascenders/tashkeel peeking
+        // up to y=121 on the empty left half of Line 0 (x=130..360)
+        fillRect(pixels, w, h, 100, 138, 250, 153, ink)
+        fillRect(pixels, w, h, 270, 138, 430, 153, ink)
+        fillRect(pixels, w, h, 460, 138, 570, 153, ink)
+        fillRect(pixels, w, h, 590, 138, 720, 153, ink)
+        for (x in listOf(140, 220, 310, 390)) {
+            fillRect(pixels, w, h, x, 121, x + 5, 137, ink)
+        }
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        val lines = boxes.groupBy { Triple(it.bandIndex, it.columnLeft, it.lineIndex) }
+            .values
+            .sortedBy { grp -> grp.minOf { it.rect.top } }
+        assertEquals("Expected 2 distinct lines, got: $lines", 2, lines.size)
+        val shortLine = lines[0]
+        assertEquals("Expected only 2 real words on short line, got: $shortLine", 2, shortLine.size)
+        assertTrue(
+            "Short line must not extend into empty left side, got minLeft=${shortLine.minOf { it.rect.left }}",
+            shortLine.minOf { it.rect.left } >= 450f / w,
+        )
+        assertTrue("Edge strip must be ignored across all lines, got: $boxes", boxes.all { it.rect.left > 0.05f })
+    }
+
+    @Test
+    fun splitsVeryDenseTashkeelAndMixedBoldLinesRecursively() {
+        val w = 800
+        val h = 500
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x111111
+
+        // Line 0: heavier bold/heading line (baseline 18px)
+        fillRect(pixels, w, h, 100, 90, 700, 107, ink)
+        // Dense tashkeel bridge reaching ~45% of line 1/2 peak density
+        for (x in 110 until 690 step 20) {
+            fillRect(pixels, w, h, x, 108, x + 8, 129, ink)
+        }
+        // Line 1: normal line (shorter width so peak is smaller than Line 0)
+        fillRect(pixels, w, h, 140, 130, 380, 143, ink)
+        fillRect(pixels, w, h, 405, 130, 640, 143, ink)
+        // Dense tashkeel bridge between Line 1 and Line 2
+        for (x in 150 until 630 step 22) {
+            fillRect(pixels, w, h, x, 144, x + 9, 165, ink)
+        }
+        // Line 2: normal line
+        fillRect(pixels, w, h, 140, 166, 380, 179, ink)
+        fillRect(pixels, w, h, 405, 166, 640, 179, ink)
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        val lines = boxes.groupBy { Triple(it.bandIndex, it.columnLeft, it.lineIndex) }.values.toList()
+        assertEquals("Expected 3 separate lines despite bold header & dense bridge, got: $lines", 3, lines.size)
+    }
+
+    @Test
+    fun separatesAdjacentLinesWithSuperscriptFootnoteLeavingOnePixelGap() {
+        val w = 900
+        val h = 600
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x111111
+
+        // Line 0 (y=120..163 total: ascenders 120..129, baseline 130..145, descenders/kasra 146..163)
+        fillRect(pixels, w, h, 100, 130, 320, 145, ink)
+        fillRect(pixels, w, h, 345, 130, 560, 145, ink)
+        fillRect(pixels, w, h, 585, 130, 800, 145, ink)
+        for (x in listOf(150, 280, 410, 520, 640, 760)) {
+            fillRect(pixels, w, h, x, 120, x + 5, 129, ink)
+            fillRect(pixels, w, h, x + 12, 146, x + 18, 163, ink)
+        }
+
+        // Single 1px white row at y=164, immediately followed by superscript "(١)" on Line 1 at y=165..175!
+        fillRect(pixels, w, h, 420, 165, 444, 175, ink)
+
+        // Line 1 (ascenders 172..179, baseline 180..195, descenders 196..209)
+        fillRect(pixels, w, h, 100, 180, 310, 195, ink)
+        fillRect(pixels, w, h, 335, 180, 555, 195, ink)
+        fillRect(pixels, w, h, 580, 180, 800, 195, ink)
+        for (x in listOf(140, 260, 390, 500, 630, 740)) {
+            fillRect(pixels, w, h, x, 172, x + 5, 179, ink)
+            fillRect(pixels, w, h, x + 10, 196, x + 16, 209, ink)
+        }
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        val lines = boxes.groupBy { Triple(it.bandIndex, it.columnLeft, it.lineIndex) }
+            .values
+            .sortedBy { grp -> grp.minOf { it.rect.top } }
+        assertEquals("Expected 2 separate lines despite 1px gap above superscript, got: $lines", 2, lines.size)
+        assertEquals(3, lines[0].size)
+        assertEquals(3, lines[1].size)
+        assertTrue(lines[0].maxOf { it.rect.bottom } <= lines[1].minOf { it.rect.top } + 1e-4f)
+    }
+
+    @Test
+    fun separatesLinesBridgedByTouchingInterlinearSuperscriptWord() {
+        val w = 900
+        val h = 600
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x111111
+
+        // 3 closely spaced Arabic lines (pitch = 38px) where a 2-word superscript ("كلمة علوية")
+        // sits between Line 1 and Line 2 and touches both lines with zero empty rows.
+        val baselines = listOf(110, 148, 186)
+        for (by in baselines) {
+            fillRect(pixels, w, h, 100, by, 310, by + 13, ink)
+            fillRect(pixels, w, h, 335, by, 550, by + 13, ink)
+            fillRect(pixels, w, h, 575, by, 790, by + 13, ink)
+            for (x in listOf(140, 270, 400, 510, 620, 740)) {
+                fillRect(pixels, w, h, x, by - 8, x + 5, by - 1, ink)
+                fillRect(pixels, w, h, x + 10, by + 14, x + 15, by + 21, ink)
+            }
+        }
+        // Superscript 2-word gloss between Line 1 (bottom ~169) and Line 2 (top ~178), bridging y=168..179!
+        fillRect(pixels, w, h, 360, 170, 405, 177, ink)
+        fillRect(pixels, w, h, 412, 170, 452, 177, ink)
+        // Touching bridge strokes connecting Line 1 descender to superscript and superscript to Line 2
+        fillRect(pixels, w, h, 380, 168, 384, 170, ink)
+        fillRect(pixels, w, h, 430, 177, 434, 179, ink)
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        val lines = boxes.groupBy { Triple(it.bandIndex, it.columnLeft, it.lineIndex) }
+            .values
+            .sortedBy { grp -> grp.minOf { it.rect.top } }
+        assertEquals("Expected 3 separate lines without merging or creating a fake 4th superscript line, got: $lines", 3, lines.size)
+        assertTrue(lines.all { it.size == 3 })
+    }
+
+    @Test
+    fun separatesShortParagraphEndingLineTouchingFullWidthLineAbove() {
+        val w = 900
+        val h = 500
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x111111
+
+        // Line 0 & Line 1: full-width Arabic lines (x=100..800, pitch = 36px)
+        for (by in listOf(100, 136)) {
+            fillRect(pixels, w, h, 100, by, 315, by + 13, ink)
+            fillRect(pixels, w, h, 340, by, 560, by + 13, ink)
+            fillRect(pixels, w, h, 585, by, 800, by + 13, ink)
+        }
+        // Tashkeel bridge between Line 0 and Line 1
+        for (x in listOf(160, 380, 620, 740)) {
+            fillRect(pixels, w, h, x, 114, x + 6, 135, ink)
+        }
+        // Line 2: short 2-word RTL paragraph ending ("طبقات الحنابلة .") on right side ONLY (x=610..800),
+        // bridged directly to Line 1 above it with zero empty rows!
+        fillRect(pixels, w, h, 610, 172, 695, 184, ink)
+        fillRect(pixels, w, h, 715, 172, 800, 184, ink)
+        fillRect(pixels, w, h, 650, 150, 656, 171, ink)
+        fillRect(pixels, w, h, 755, 150, 761, 171, ink)
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        val lines = boxes.groupBy { Triple(it.bandIndex, it.columnLeft, it.lineIndex) }
+            .values
+            .sortedBy { grp -> grp.minOf { it.rect.top } }
+        assertEquals("Expected 3 separate lines including short paragraph-end line, got: $lines", 3, lines.size)
+        assertEquals(2, lines[2].size)
+        assertTrue(lines[2].minOf { it.rect.left } >= 600f / w)
+    }
+
+    @Test
+    fun separatesCloselySpacedTiltedScanLines() {
+        val w = 900
+        val h = 550
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x111111
+
+        // 4 closely spaced lines (pitch = 30px) tilted by +14px across the column width (global rowInk overlaps!)
+        val colX0 = 100
+        val colX1 = 800
+        val colW = colX1 - colX0
+        for (lineIdx in 0..3) {
+            val baseCenterY = 120 + lineIdx * 30
+            for (wordRange in listOf(100..310, 335..555, 580..800)) {
+                for (x in wordRange) {
+                    val tiltDy = (((x - colX0).toFloat() / colW.toFloat() - 0.5f) * 14f).roundToInt()
+                    val y0 = baseCenterY + tiltDy
+                    fillRect(pixels, w, h, x, y0, x, y0 + 12, ink)
+                }
+            }
+        }
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        val lines = boxes.groupBy { Triple(it.bandIndex, it.columnLeft, it.lineIndex) }
+            .values
+            .sortedBy { grp -> grp.minOf { it.rect.top } }
+        assertEquals("Expected 4 distinct lines despite 14px scan skew, got: $lines", 4, lines.size)
+        assertTrue(lines.all { it.size == 3 })
+    }
+
+    @Test
+    fun assignNativeTextLineKeys_separatesTightLinesAndKeepsSuperscriptsOnHostLine() {
+        // Two tightly spaced RTL lines with pitch = 0.013f (< old 0.018f threshold),
+        // where Line 1 contains an inline superscript "(١)" and combining shadda/fatha!
+        val raw = listOf(
+            // Line 0 (top=0.400, bottom=0.411)
+            TextHitbox(NormalizedRect(0.80f, 0.400f, 0.88f, 0.411f), "المؤلف"),
+            TextHitbox(NormalizedRect(0.70f, 0.400f, 0.78f, 0.411f), "في"),
+            TextHitbox(NormalizedRect(0.20f, 0.400f, 0.68f, 0.411f), "الإجابة"),
+            // Line 1 (top=0.413, bottom=0.424 -> top delta is only 0.013f!)
+            TextHitbox(NormalizedRect(0.78f, 0.413f, 0.88f, 0.424f), "الأخرى"),
+            // Inline superscript "(١)" raised into y=0.408..0.416!
+            TextHitbox(NormalizedRect(0.74f, 0.408f, 0.77f, 0.416f), "(١)"),
+            // Separate combining tashkeel glyph
+            TextHitbox(NormalizedRect(0.68f, 0.410f, 0.70f, 0.414f), "\u0651\u064E"),
+            TextHitbox(NormalizedRect(0.20f, 0.413f, 0.73f, 0.424f), "ولكن"),
+        )
+        val keyed = PdfDocumentSession.assignNativeTextLineKeys(raw)
+        assertEquals(raw.size, keyed.size)
+        val line0Keys = keyed.subList(0, 3).map { it.lineKey }.distinct()
+        val line1Keys = keyed.subList(3, 7).map { it.lineKey }.distinct()
+        assertEquals(1, line0Keys.size)
+        assertEquals(1, line1Keys.size)
+        assertFalse("Tight lines must receive distinct lineKeys", line0Keys.first() == line1Keys.first())
+    }
+}

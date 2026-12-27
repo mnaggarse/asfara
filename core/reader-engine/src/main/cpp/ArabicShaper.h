@@ -1,12 +1,12 @@
-#ifndef KOTOBY_ARABIC_SHAPER_H
-#define KOTOBY_ARABIC_SHAPER_H
+#ifndef ASFARA_ARABIC_SHAPER_H
+#define ASFARA_ARABIC_SHAPER_H
 
 #include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
 
-namespace kotoby {
+namespace asfara {
 
 struct ShapedChar {
     uint32_t glyphUnicode;   // Presentation form or original codepoint for FreeType lookup
@@ -37,6 +37,6 @@ std::vector<std::string> wrapUtf8TextByWidth(
 
 bool isArabicCodepoint(uint32_t cp);
 
-} // namespace kotoby
+} // namespace asfara
 
-#endif // KOTOBY_ARABIC_SHAPER_H
+#endif // ASFARA_ARABIC_SHAPER_H

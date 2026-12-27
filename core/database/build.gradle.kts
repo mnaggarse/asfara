@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.mnaggarse.kotoby.core.database"
+    namespace = "com.mnaggarse.asfara.core.database"
     compileSdk = 37
 
     defaultConfig {

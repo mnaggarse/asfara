@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "com.mnaggarse.kotoby.feature.library"
+    namespace = "com.mnaggarse.asfara.feature.library"
     compileSdk = 37
 
     defaultConfig {

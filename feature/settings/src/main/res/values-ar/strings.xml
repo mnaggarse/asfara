@@ -54,13 +54,13 @@
     <string name="set_straighten_highlighter_desc">تحويل خطوط التظليل القريبة من الاستقامة إلى خط مستقيم تماماً</string>
     <string name="set_annot_author">اسم المؤلف</string>
     <string name="set_annot_author_desc">يُكتب في حقل /T داخل الـ PDF للتعليقات والملاحظات</string>
-    <string name="set_annot_author_hint">Kotoby</string>
+    <string name="set_annot_author_hint">Asfara</string>
     <string name="set_save">حفظ</string>
     <string name="set_cancel">إلغاء</string>
     <string name="set_section_about">حول التطبيق</string>
     <string name="set_version">الإصدار %1$s</string>
     <string name="set_licenses">التراخيص مفتوحة المصدر</string>
     <string name="set_licenses_desc">OpenReadEra / erapdf (AGPL-3.0) · IBM Plex Sans Arabic (SIL OFL 1.1)</string>
-    <string name="set_licenses_body">يستخدم تطبيق كتبي البرمجيات مفتوحة المصدر التالية:\n\n• مشروع OpenReadEra (EraPDF / MuPDF / orecrop / FreeType / libjpeg-turbo / jbig2dec / OpenJPEG)\nمرخّص تحت GNU AGPL-3.0-or-later. المصدر الأصلي: https://readera.org/book-reader/OpenReadEra\nيعمل في عملية منفصلة معزولة.\n\n• خط IBM Plex Sans Arabic\nمرخّص تحت SIL Open Font License 1.1.\n\n• AndroidX, Jetpack Compose Material 3 Expressive, Room, DataStore &amp; Hilt\nمرخّصة تحت Apache License 2.0.</string>
+    <string name="set_licenses_body">يستخدم تطبيق أسفارا البرمجيات مفتوحة المصدر التالية:\n\n• مشروع OpenReadEra (EraPDF / MuPDF / orecrop / FreeType / libjpeg-turbo / jbig2dec / OpenJPEG)\nمرخّص تحت GNU AGPL-3.0-or-later. المصدر الأصلي: https://readera.org/book-reader/OpenReadEra\nيعمل في عملية منفصلة معزولة.\n\n• خط IBM Plex Sans Arabic\nمرخّص تحت SIL Open Font License 1.1.\n\n• AndroidX, Jetpack Compose Material 3 Expressive, Room, DataStore &amp; Hilt\nمرخّصة تحت Apache License 2.0.</string>
     <string name="set_close">إغلاق</string>
 </resources>
