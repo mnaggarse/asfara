@@ -86,6 +86,7 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -184,11 +185,8 @@ fun ReaderScreen(
     } else {
         navBarInsetBottom + 68.dp
     }
-    val contentTopPadding by animateDpAsState(
-        targetValue = if (topBarVisible) effectiveTopBarDp + 8.dp else 8.dp,
-        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
-        label = "contentTopPadding",
-    )
+    // Keep top padding constant so toggling the top bar overlays pages instead of shifting them down.
+    val contentTopPadding = 8.dp
     val contentBottomPadding by animateDpAsState(
         targetValue = if (bottomBarVisible) effectiveBottomBarDp + 8.dp else navBarInsetBottom + 8.dp,
         animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
@@ -343,11 +341,14 @@ fun ReaderScreen(
                     }
                 }
 
+                val canPan = remember { { _: Offset -> zoomScale > 1.05f } }
+
                 val pageZoomModifier = Modifier
                     .fillMaxSize()
                     .onSizeChanged { containerSize = it }
                     .transformable(
                         state = transformState,
+                        canPan = canPan,
                         enabled = (state.activeTool == AnnotTool.NONE && state.selectedAnnotation == null) || zoomScale > 1.05f,
                     )
                     .graphicsLayer {

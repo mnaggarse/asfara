@@ -878,7 +878,10 @@ fun ReaderPageView(
                             var cachedVisualOnly = false
                             var cachedRtlBook = false
                             var loadJob: kotlinx.coroutines.Job? = null
-                            var isSelecting = false
+                            var isPressing = false
+                            var isCanceled = false
+                            var activeGestureId = 0
+                            var lastDragPt: NormalizedPoint? = null
 
                             detectDragGesturesAfterLongPress(
                                 onDragStart = { offset ->
@@ -886,9 +889,13 @@ fun ReaderPageView(
                                     val nx = (c.left + (offset.x / size.width) * c.width).coerceIn(0f, 1f)
                                     val ny = (c.top + (offset.y / size.height) * c.height).coerceIn(0f, 1f)
                                     val startPt = NormalizedPoint(nx, ny)
-                                    isSelecting = true
+                                    val gestureId = ++activeGestureId
+                                    isPressing = true
+                                    isCanceled = false
                                     currentRange = null
                                     startIdx = -1
+                                    lastDragPt = null
+                                    cachedBoxes = emptyList()
                                     cachedVisualOnly = false
                                     cachedRtlBook = latestReadingDirection == ReadingDirection.RTL
                                     dragPreviewRects = emptyList()
@@ -896,41 +903,59 @@ fun ReaderPageView(
                                     loadJob = scope.launch {
                                         val nativeBoxes = loadHitboxes(pageIndex)
                                         val hasExtractable = nativeBoxes.any { b -> b.text.any { ch -> !ch.isWhitespace() } }
+                                        val loadedBoxes: List<TextHitbox>
+                                        val loadedVisualOnly: Boolean
                                         if (hasExtractable) {
-                                            cachedBoxes = nativeBoxes
-                                            cachedVisualOnly = false
+                                            loadedBoxes = nativeBoxes
+                                            loadedVisualOnly = false
                                         } else {
                                             val visualBoxes = latestLoadVisualBoxes(pageIndex)
-                                            cachedVisualOnly = visualBoxes.isNotEmpty()
-                                            cachedBoxes = if (cachedVisualOnly) {
+                                            loadedVisualOnly = visualBoxes.isNotEmpty()
+                                            loadedBoxes = if (loadedVisualOnly) {
                                                 visualBoxesToHitboxes(visualBoxes, cachedRtlBook)
                                             } else {
                                                 emptyList()
                                             }
                                         }
-                                        if (cachedBoxes.isEmpty() || !isSelecting) return@launch
-                                        val hitIdx = findNearestHitboxIndex(cachedBoxes, startPt)
+                                        // Keep loading through onDragEnd so first-time uncached long-presses still select.
+                                        if (gestureId != activeGestureId || isCanceled || loadedBoxes.isEmpty()) {
+                                            return@launch
+                                        }
+                                        cachedBoxes = loadedBoxes
+                                        cachedVisualOnly = loadedVisualOnly
+                                        val hitIdx = findNearestHitboxIndex(loadedBoxes, startPt)
                                         if (hitIdx >= 0) {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             startIdx = hitIdx
-                                            val wordRange = expandToWord(cachedBoxes, hitIdx, cachedVisualOnly)
-                                            currentRange = wordRange
-                                            dragPreviewRects = mergeHitboxesToLines(
-                                                cachedBoxes.slice(wordRange),
-                                                isVisualOnly = cachedVisualOnly,
-                                            ).first
+                                            val dragPt = lastDragPt
+                                            val initialRange = if (dragPt != null) {
+                                                val endIdx = findNearestHitboxIndex(loadedBoxes, dragPt)
+                                                if (endIdx >= 0) min(hitIdx, endIdx)..max(hitIdx, endIdx)
+                                                else expandToWord(loadedBoxes, hitIdx, loadedVisualOnly)
+                                            } else {
+                                                expandToWord(loadedBoxes, hitIdx, loadedVisualOnly)
+                                            }
+                                            currentRange = initialRange
+                                            if (isPressing) {
+                                                dragPreviewRects = mergeHitboxesToLines(
+                                                    loadedBoxes.slice(initialRange),
+                                                    isVisualOnly = loadedVisualOnly,
+                                                ).first
+                                            }
                                         }
                                     }
                                 },
                                 onDrag = { change, _ ->
-                                    if (!isSelecting) return@detectDragGesturesAfterLongPress
+                                    if (!isPressing) return@detectDragGesturesAfterLongPress
                                     change.consume()
-                                    if (cachedBoxes.isEmpty() || startIdx < 0) return@detectDragGesturesAfterLongPress
                                     val c = latestCrop
                                     val cur = change.position
                                     val ex = (c.left + (cur.x / size.width) * c.width).coerceIn(0f, 1f)
                                     val ey = (c.top + (cur.y / size.height) * c.height).coerceIn(0f, 1f)
-                                    val endIdx = findNearestHitboxIndex(cachedBoxes, NormalizedPoint(ex, ey))
+                                    val dragPt = NormalizedPoint(ex, ey)
+                                    lastDragPt = dragPt
+                                    if (cachedBoxes.isEmpty() || startIdx < 0) return@detectDragGesturesAfterLongPress
+                                    val endIdx = findNearestHitboxIndex(cachedBoxes, dragPt)
                                     if (endIdx >= 0) {
                                         val range = min(startIdx, endIdx)..max(startIdx, endIdx)
                                         currentRange = range
@@ -941,17 +966,20 @@ fun ReaderPageView(
                                     }
                                 },
                                 onDragEnd = {
-                                    isSelecting = false
+                                    isPressing = false
+                                    val gestureId = activeGestureId
                                     val pendingLoad = loadJob
                                     loadJob = null
                                     scope.launch {
                                         pendingLoad?.join()
+                                        if (gestureId != activeGestureId || isCanceled) return@launch
                                         val range = currentRange
                                         val boxes = cachedBoxes
                                         val isVisual = cachedVisualOnly
                                         val isRtl = cachedRtlBook
                                         currentRange = null
                                         startIdx = -1
+                                        lastDragPt = null
                                         if (range != null && boxes.isNotEmpty()) {
                                             buildPendingSelection(
                                                 pageIndex = pageIndex,
@@ -967,11 +995,15 @@ fun ReaderPageView(
                                     }
                                 },
                                 onDragCancel = {
-                                    isSelecting = false
+                                    isPressing = false
+                                    isCanceled = true
+                                    activeGestureId++
                                     loadJob?.cancel()
                                     loadJob = null
                                     currentRange = null
                                     startIdx = -1
+                                    lastDragPt = null
+                                    cachedBoxes = emptyList()
                                     cachedVisualOnly = false
                                     dragPreviewRects = emptyList()
                                 },
