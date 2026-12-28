@@ -26,9 +26,9 @@
 
 ## لقطات من التطبيق
 
-| المكتبة | القارئ |
-|:---:|:---:|
-| <img src="docs/screenshots/library.jpg" alt="شاشة المكتبة في أسفارا" width="280" /> | <img src="docs/screenshots/reader.jpg" alt="شاشة القارئ في أسفارا" width="280" /> |
+| المكتبة | القارئ | الإعدادات |
+|:---:|:---:|:---:|
+| <img src="docs/screenshots/library.jpg" alt="شاشة المكتبة في أسفارا" width="240" /> | <img src="docs/screenshots/reader.jpg" alt="شاشة القارئ في أسفارا" width="240" /> | <img src="docs/screenshots/settings.jpg" alt="شاشة الإعدادات في أسفارا" width="240" /> |
 
 ---
 
