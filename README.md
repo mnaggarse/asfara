@@ -10,6 +10,8 @@
 ![ABI](https://img.shields.io/badge/ABI-arm64--v8a-orange)
 ![License](https://img.shields.io/badge/License-AGPL--3.0--or--later-blue)
 
+**[العربية](README.md) | [English](README.en.md)**
+
 </div>
 
 ---
