@@ -24,6 +24,14 @@
 
 ---
 
+## لقطات من التطبيق
+
+| المكتبة | القارئ |
+|:---:|:---:|
+| <img src="docs/screenshots/library.jpg" alt="شاشة المكتبة في أسفارا" width="280" /> | <img src="docs/screenshots/reader.jpg" alt="شاشة القارئ في أسفارا" width="280" /> |
+
+---
+
 ## المميزات الرئيسية
 
 - **المكتبة (`:feature:library`):**
@@ -65,8 +73,10 @@ Asfara/
 │   ├── library/             # شاشة المكتبة
 │   ├── reader/              # شاشة القارئ وأدوات التعليقات
 │   └── settings/            # شاشة الإعدادات
-└── third_party/
-    └── OpenReadEra/         # مصدر OpenReadEra (erapdf حالياً + eraepub وتبعياته للمستقبل)
+├── third_party/
+│   └── OpenReadEra/         # مصدر OpenReadEra (erapdf حالياً + eraepub وتبعياته للمستقبل)
+└── docs/
+    └── screenshots/         # لقطات شاشة للتطبيق
 ```
 
 > [!NOTE]
