@@ -38,11 +38,11 @@ val buildEraPdfExecutable = tasks.register<Exec>("buildEraPdfExecutable") {
     group = "build"
 
     inputs.dir(file("src/main/cpp"))
-    inputs.dir(rootProject.file("OpenReadEra/erapdf"))
-    inputs.dir(rootProject.file("OpenReadEra/orebridge"))
-    inputs.dir(rootProject.file("OpenReadEra/orecrop"))
-    inputs.dir(rootProject.file("OpenReadEra/freetype"))
-    inputs.dir(rootProject.file("OpenReadEra/jpeg-turbo"))
+    inputs.dir(rootProject.file("third_party/OpenReadEra/erapdf"))
+    inputs.dir(rootProject.file("third_party/OpenReadEra/orebridge"))
+    inputs.dir(rootProject.file("third_party/OpenReadEra/orecrop"))
+    inputs.dir(rootProject.file("third_party/OpenReadEra/freetype"))
+    inputs.dir(rootProject.file("third_party/OpenReadEra/jpeg-turbo"))
     outputs.file(eraPdfBinaryOut)
 
     val projectRootPath = rootProject.projectDir.absolutePath
@@ -65,7 +65,7 @@ val buildEraPdfExecutable = tasks.register<Exec>("buildEraPdfExecutable") {
         "NDK_APPLICATION_MK=${project.projectDir.absolutePath}/src/main/cpp/Application.mk",
         "NDK_OUT=${objDir.absolutePath}",
         "NDK_LIBS_OUT=${libsDir.absolutePath}",
-        "OPENREADERA_ROOT=$projectRootPath/OpenReadEra",
+        "OPENREADERA_ROOT=$projectRootPath/third_party/OpenReadEra",
     )
 
     val stripToolPath = "$resolvedNdkDir/toolchains/llvm/prebuilt/$hostTag/bin/$stripExe"

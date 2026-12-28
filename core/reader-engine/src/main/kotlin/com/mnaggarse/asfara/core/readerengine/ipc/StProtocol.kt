@@ -8,7 +8,7 @@ import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 
 /**
- * Wire-compatible protocol mirroring OpenReadEra/orebridge/include/StProtocol.h and StQueue.cpp.
+ * Wire-compatible protocol mirroring third_party/OpenReadEra/orebridge/include/StProtocol.h and StQueue.cpp.
  */
 object StProtocol {
     const val CMD_MASK_CMD = 0x7F

@@ -2,7 +2,7 @@ ASFARA_CPP_DIR := $(call my-dir)
 LOCAL_PATH := $(ASFARA_CPP_DIR)
 
 ifndef OPENREADERA_ROOT
-OPENREADERA_ROOT := $(ASFARA_CPP_DIR)/../../../../../../OpenReadEra
+OPENREADERA_ROOT := $(ASFARA_CPP_DIR)/../../../../../third_party/OpenReadEra
 endif
 
 # Include required static library modules from OpenReadEra (excluding unused formats).

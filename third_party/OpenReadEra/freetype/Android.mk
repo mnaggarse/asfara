@@ -68,7 +68,6 @@ LOCAL_C_INCLUDES += \
     $(LOCAL_PATH)/include \
     $(LOCAL_PATH)/include/freetype \
     $(LOCAL_PATH)/include/freetype/internal \
-    $(LOCAL_PATH)/../orelibpng \
-    $(LOCAL_PATH)/../minizip/zlib
+    $(LOCAL_PATH)/../orelibpng
 
 include $(BUILD_STATIC_LIBRARY)
