@@ -364,7 +364,10 @@ fun ReaderScreen(
 
                 val pageZoomModifier = Modifier
                     .fillMaxSize()
-                    .onSizeChanged { containerSize = it }
+                    .onSizeChanged { size ->
+                        containerSize = size
+                        if (size.width > 0) viewModel.setPageBaseWidthPx(size.width)
+                    }
                     .transformable(
                         state = transformState,
                         canPan = canPan,
@@ -521,6 +524,7 @@ fun ReaderScreen(
                                     viewportCoordsProvider = viewportCoordsProvider,
                                     inlineEditAnnotObjNum = inlineFreeTextSession?.takeIf { it.pageIndex == pageIdx }?.existing?.objNum,
                                     isTwoFingerPaging = isTwoFingerPaging,
+                                    isScrubbing = isHandleDragging,
                                     onTapPlaceNote = { p, pt -> pendingNotePlacement = p to pt },
                                     onTapPlaceFreeText = { p, pt ->
                                         inlineFreeTextSession = InlineFreeTextSession(
@@ -737,6 +741,7 @@ fun ReaderScreen(
                                     viewportCoordsProvider = viewportCoordsProvider,
                                     inlineEditAnnotObjNum = inlineFreeTextSession?.takeIf { it.pageIndex == pageIdx }?.existing?.objNum,
                                     isTwoFingerPaging = isTwoFingerPaging,
+                                    isScrubbing = isHandleDragging,
                                     onTapPlaceNote = { p, pt -> pendingNotePlacement = p to pt },
                                     onTapPlaceFreeText = { p, pt ->
                                         inlineFreeTextSession = InlineFreeTextSession(
@@ -874,7 +879,10 @@ fun ReaderScreen(
                                         tint = if (state.isCurrentPageBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                     )
                                 }
-                                IconButton(onClick = { showNavSheet = true }, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(40.dp)) {
+                                IconButton(onClick = {
+                                    viewModel.ensureMetadataLoaded()
+                                    showNavSheet = true
+                                }, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(40.dp)) {
                                     Icon(AsfaraIcons.Toc, contentDescription = stringResource(R.string.rdr_toc))
                                 }
                                 IconButton(onClick = viewModel::enterAnnotateMode, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(40.dp)) {
@@ -983,6 +991,7 @@ fun ReaderScreen(
                 onDragStart = { startPage ->
                     isHandleDragging = true
                     handlePreviewPage = startPage
+                    viewModel.setScrubbing(true)
                 },
                 onScrubToPage = { pageIdx ->
                     handlePreviewPage = pageIdx
@@ -991,7 +1000,7 @@ fun ReaderScreen(
                 onDragEnd = { finalPage ->
                     isHandleDragging = false
                     scrubScrollCallback?.invoke(finalPage)
-                    viewModel.onPageChanged(finalPage)
+                    viewModel.setScrubbing(false, finalPage)
                 },
             )
         }
@@ -1222,6 +1231,7 @@ private fun ReaderPageItem(
     viewportCoordsProvider: () -> LayoutCoordinates?,
     inlineEditAnnotObjNum: Int?,
     isTwoFingerPaging: Boolean,
+    isScrubbing: Boolean = false,
     onTapPlaceNote: (Int, NormalizedPoint) -> Unit,
     onTapPlaceFreeText: (Int, NormalizedPoint) -> Unit,
     onTextSelected: (PendingTextSelection) -> Unit,
@@ -1233,8 +1243,8 @@ private fun ReaderPageItem(
 ) {
     val dims = state.pageDimensions[pageIndex] ?: PageDimensions(595f, 842f)
     val isCropReady = !state.cropSettings.autoCrop || state.smartCrops.containsKey(pageIndex)
-    LaunchedEffect(pageIndex, state.cropSettings.autoCrop) {
-        viewModel.ensurePagePrepared(pageIndex)
+    LaunchedEffect(pageIndex, state.cropSettings.autoCrop, isScrubbing) {
+        if (!isScrubbing) viewModel.ensurePagePrepared(pageIndex)
     }
     val cropRect = state.effectiveCropRectForPage(pageIndex)
     val placeholderColor = Color(state.themeConfig.effectiveBgRgb or 0xFF000000.toInt())
@@ -1260,10 +1270,14 @@ private fun ReaderPageItem(
             selectedAnnotation = state.selectedAnnotation,
             activeTextSelection = activeTextSelection,
             isTwoFingerPaging = isTwoFingerPaging,
+            isScrubbing = isScrubbing,
             hiddenAnnotObjNum = state.hiddenAnnotObjNum,
             inlineEditAnnotObjNum = inlineEditAnnotObjNum,
             getCachedCleanBitmap = viewModel::getCachedCleanBitmap,
             fetchCleanBitmap = viewModel::getOrRenderCleanBitmap,
+            getCachedPageBitmap = viewModel::getCachedPageBitmap,
+            getCachedPreviewBitmap = viewModel::getCachedPreviewBitmap,
+            renderPreviewBitmap = viewModel::renderPreviewBitmap,
             renderBitmap = viewModel::renderPageBitmap,
             renderPageRegion = viewModel::renderPageRegionBitmap,
             viewportZoomProvider = viewportZoomProvider,

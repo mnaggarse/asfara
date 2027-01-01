@@ -35,6 +35,8 @@ import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
+import java.nio.ShortBuffer
+import java.security.MessageDigest
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -42,13 +44,14 @@ import kotlin.math.sqrt
 
 /**
  * Thread-safe session wrapping a single open PDF inside an isolated `erapdf` child process.
- * Works off a private working copy so incremental saves never risk corrupting the original SAF URI.
+ * Reads directly from a seekable SAF file descriptor for instant opening, and materializes a
+ * private working copy lazily before the first annotation edit or save.
  * Passwords remain strictly in memory for the session lifetime and are cleared on [close].
  */
 class PdfDocumentSession internal constructor(
     private val context: Context,
     val sourceUri: Uri,
-    private val workingFile: File,
+    private var workingFile: File?,
     private var passwordChars: CharArray?,
 ) : Closeable {
 
@@ -62,6 +65,7 @@ class PdfDocumentSession internal constructor(
     private val textBoxDetector: TextBoxDetector = ScannedTextBoxDetector()
     private var activeTheme: ReaderThemeConfig = ReaderThemeConfig()
     private var loadedPages = HashSet<Int>()
+    private var reusableRgb565Shorts = ShortArray(0)
 
     val pageCount: Int get() = pageCountInternal
 
@@ -80,7 +84,15 @@ class PdfDocumentSession internal constructor(
             // Send theme config before opening document so MuPDF context initializes cleanly.
             sendThemeConfigLocked(p, activeTheme)
 
-            val pfd = ParcelFileDescriptor.open(workingFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            val wf = workingFile
+            val pfd = if (wf != null && wf.exists()) {
+                ParcelFileDescriptor.open(wf, ParcelFileDescriptor.MODE_READ_ONLY)
+            } else {
+                context.contentResolver.openFileDescriptor(sourceUri, "r")
+            } ?: run {
+                p.close()
+                return OpenError.Failed("Unable to open PDF descriptor")
+            }
             val pwd = passwordChars?.let { String(it) }.orEmpty()
             val res = pfd.use { p.openWithFd(it, pwd) }
 
@@ -200,11 +212,56 @@ class PdfDocumentSession internal constructor(
         }
     }
 
+    /**
+     * Ensures a private writable working copy exists before mutating or saving annotations.
+     * Returns true when the session is backed by a local working file.
+     */
+    suspend fun prepareForEditing(): Boolean = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            ensureWorkingCopyLocked() != null
+        }
+    }
+
+    private fun ensureWorkingCopyLocked(): File? {
+        val existing = workingFile
+        if (existing != null && existing.exists() && existing.length() > 0L) {
+            return existing
+        }
+        val sessionsDir = File(context.cacheDir, "sessions").apply { mkdirs() }
+        val digest = MessageDigest.getInstance("SHA-256").digest(sourceUri.toString().toByteArray())
+        val shortHash = digest.take(12).joinToString("") { "%02x".format(it) }
+        val copied = File(sessionsDir, "work_${shortHash}_${System.nanoTime()}.pdf")
+        return try {
+            val input = context.contentResolver.openInputStream(sourceUri) ?: return null
+            input.use { stream ->
+                FileOutputStream(copied).use { out -> stream.copyTo(out, bufferSize = 64 * 1024) }
+            }
+            if (!copied.exists() || copied.length() == 0L) {
+                copied.delete()
+                return null
+            }
+            val previous = workingFile
+            workingFile = copied
+            val reopenErr = startAndOpenInternal()
+            if (reopenErr != null) {
+                workingFile = previous
+                runCatching { copied.delete() }
+                null
+            } else {
+                copied
+            }
+        } catch (_: Throwable) {
+            runCatching { copied.delete() }
+            null
+        }
+    }
+
     suspend fun renderPage(
         pageIndex: Int,
         targetWidthPx: Int,
         cropRect: NormalizedRect = NormalizedRect(0f, 0f, 1f, 1f),
         preview: Boolean = false,
+        useRgb565: Boolean = false,
     ): Bitmap? = mutex.withLock {
         withContext(Dispatchers.IO) {
             val p = ensureProcess()
@@ -266,10 +323,33 @@ class PdfDocumentSession internal constructor(
             val bytes = (res.items.firstOrNull() as? StProtocol.DataItem.BytesItem)?.bytes ?: return@withContext null
             if (bytes.size != w * h * 4) return@withContext null
 
-            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(bytes))
-            bitmap
+            if (useRgb565) {
+                rgbaBytesToRgb565BitmapLocked(bytes, w, h)
+            } else {
+                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(bytes))
+                bitmap
+            }
         }
+    }
+
+    private fun rgbaBytesToRgb565BitmapLocked(bytes: ByteArray, w: Int, h: Int): Bitmap {
+        val pixelCount = w * h
+        if (reusableRgb565Shorts.size < pixelCount) {
+            reusableRgb565Shorts = ShortArray(pixelCount)
+        }
+        val shorts = reusableRgb565Shorts
+        var bi = 0
+        for (pi in 0 until pixelCount) {
+            val r = bytes[bi].toInt() and 0xF8
+            val g = bytes[bi + 1].toInt() and 0xFC
+            val b = (bytes[bi + 2].toInt() and 0xFF) ushr 3
+            shorts[pi] = ((r shl 8) or (g shl 3) or b).toShort()
+            bi += 4
+        }
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565)
+        bitmap.copyPixelsFromBuffer(ShortBuffer.wrap(shorts, 0, pixelCount))
+        return bitmap
     }
 
     /**
@@ -481,8 +561,8 @@ class PdfDocumentSession internal constructor(
     }
 
     private fun evictDistantPagesLocked(p: EraPdfProcess, keepPage: Int) {
-        if (loadedPages.size <= 8) return
-        val toFree = loadedPages.filter { abs(it - keepPage) > 5 }
+        if (loadedPages.size <= 16) return
+        val toFree = loadedPages.filter { abs(it - keepPage) > 8 }
         for (old in toFree) {
             runCatching {
                 p.sendCommand(StProtocol.CMD_REQ_PAGE_FREE, listOf(StProtocol.DataItem.IntItem(old)))
@@ -968,6 +1048,7 @@ class PdfDocumentSession internal constructor(
 
     suspend fun addAnnotation(req: AnnotCreateRequest): Int? = mutex.withLock {
         withContext(Dispatchers.IO) {
+            if (ensureWorkingCopyLocked() == null) return@withContext null
             val p = ensureProcess()
             val quadFloats = FloatArray(req.quadRects.size * 4)
             req.quadRects.forEachIndexed { idx, r ->
@@ -1020,6 +1101,7 @@ class PdfDocumentSession internal constructor(
 
     suspend fun updateAnnotation(req: AnnotUpdateRequest): Boolean = mutex.withLock {
         withContext(Dispatchers.IO) {
+            if (ensureWorkingCopyLocked() == null) return@withContext false
             val p = ensureProcess()
             val items = mutableListOf<StProtocol.DataItem>(
                 StProtocol.DataItem.IntItem(req.pageIndex),
@@ -1082,6 +1164,7 @@ class PdfDocumentSession internal constructor(
 
     suspend fun deleteAnnotation(pageIndex: Int, objNum: Int): Boolean = mutex.withLock {
         withContext(Dispatchers.IO) {
+            if (ensureWorkingCopyLocked() == null) return@withContext false
             val p = ensureProcess()
             val res = p.sendCommand(
                 StProtocol.CMD_REQ_PDF_DELETE_ANNOT,
@@ -1119,12 +1202,14 @@ class PdfDocumentSession internal constructor(
                 ?: return@withContext SaveResult.Error("Failed to serialize PDF")
             val (savedFile, incremental) = outFile
 
+            val wf = ensureWorkingCopyLocked()
+                ?: return@withContext SaveResult.Error("Failed to prepare working copy")
             try {
                 val writeResult = writeFileToUri(savedFile, sourceUri)
                 if (writeResult is SaveResult.Saved) {
                     // Swap working copy cleanly and reload process to stay aligned with saved xref offsets.
                     val copyError = runCatching {
-                        savedFile.copyTo(workingFile, overwrite = true)
+                        savedFile.copyTo(wf, overwrite = true)
                     }.exceptionOrNull()
                     if (copyError != null) {
                         return@withContext SaveResult.Error(copyError.message ?: "Failed to update working copy")
@@ -1158,11 +1243,12 @@ class PdfDocumentSession internal constructor(
     }
 
     private fun writeToTempFileLocked(preferIncremental: Boolean, clearDirty: Boolean): Pair<File, Boolean>? {
+        val wf = ensureWorkingCopyLocked() ?: return null
         val p = ensureProcess()
-        val tempSave = File(workingFile.parentFile, "${workingFile.nameWithoutExtension}_save_${System.nanoTime()}.pdf")
+        val tempSave = File(wf.parentFile, "${wf.nameWithoutExtension}_save_${System.nanoTime()}.pdf")
         return try {
             // Incremental save appends to the existing bytes, so seed tempSave from workingFile first.
-            workingFile.copyTo(tempSave, overwrite = true)
+            wf.copyTo(tempSave, overwrite = true)
             val res = p.sendCommand(
                 StProtocol.CMD_REQ_PDF_SAVE,
                 listOf(
@@ -1256,7 +1342,9 @@ class PdfDocumentSession internal constructor(
         textCache.evictAll()
         visualTextCache.evictAll()
         loadedPages.clear()
-        runCatching { workingFile.delete() }
+        reusableRgb565Shorts = ShortArray(0)
+        workingFile?.let { runCatching { it.delete() } }
+        workingFile = null
     }
 
     companion object {

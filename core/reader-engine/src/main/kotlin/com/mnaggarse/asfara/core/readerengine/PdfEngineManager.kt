@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.system.Os
+import android.system.OsConstants
 import com.mnaggarse.asfara.core.readerengine.ipc.EraPdfProcess
 import com.mnaggarse.asfara.core.readerengine.ipc.StProtocol
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -128,6 +130,46 @@ class PdfEngineManager @Inject constructor(
     }
 
     suspend fun openSession(uri: Uri, password: CharArray? = null): OpenSessionResult = withContext(Dispatchers.IO) {
+        val directPfd = try {
+            context.contentResolver.openFileDescriptor(uri, "r")
+        } catch (_: FileNotFoundException) {
+            return@withContext OpenSessionResult.FileMissing
+        } catch (_: SecurityException) {
+            return@withContext OpenSessionResult.PermissionDenied
+        } catch (_: Exception) {
+            null
+        }
+        val canUseDirectFd = directPfd?.use { pfd ->
+            runCatching {
+                val st = Os.fstat(pfd.fileDescriptor)
+                OsConstants.S_ISREG(st.st_mode) && st.st_size > 0L
+            }.getOrDefault(false)
+        } == true
+
+        if (canUseDirectFd) {
+            val directSession = PdfDocumentSession(
+                context = context,
+                sourceUri = uri,
+                workingFile = null,
+                passwordChars = password?.copyOf(),
+            )
+            when (val err = directSession.openInitial()) {
+                null -> return@withContext OpenSessionResult.Success(directSession)
+                OpenError.NeedsPassword -> {
+                    directSession.close()
+                    return@withContext OpenSessionResult.NeedsPassword
+                }
+                OpenError.WrongPassword -> {
+                    directSession.close()
+                    return@withContext OpenSessionResult.WrongPassword
+                }
+                is OpenError.Failed -> {
+                    directSession.close()
+                    // Fall back to private working copy if direct SAF FD fails inside erapdf.
+                }
+            }
+        }
+
         val workFile = File(sessionsDir, "work_${sha256Short(uri.toString())}_${System.nanoTime()}.pdf")
         try {
             val input = context.contentResolver.openInputStream(uri)

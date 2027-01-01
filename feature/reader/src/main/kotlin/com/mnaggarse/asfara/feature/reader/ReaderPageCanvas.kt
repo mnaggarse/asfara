@@ -119,6 +119,8 @@ private data class NormalPageSnapshot(
     val bitmap: Bitmap,
     val revision: Int,
     val cropRect: NormalizedRect,
+    val renderEpoch: Int,
+    val isPreview: Boolean = false,
 )
 
 private data class CleanPageSnapshot(
@@ -159,10 +161,14 @@ fun ReaderPageView(
     selectedAnnotation: PdfAnnotation?,
     activeTextSelection: PendingTextSelection?,
     isTwoFingerPaging: Boolean = false,
+    isScrubbing: Boolean = false,
     hiddenAnnotObjNum: Int?,
     inlineEditAnnotObjNum: Int?,
     getCachedCleanBitmap: (Int, Int, Int) -> Bitmap?,
     fetchCleanBitmap: suspend (Int, Int, Int) -> Bitmap?,
+    getCachedPageBitmap: (Int, Int) -> Bitmap? = { _, _ -> null },
+    getCachedPreviewBitmap: (Int) -> Bitmap? = { null },
+    renderPreviewBitmap: suspend (Int) -> Bitmap? = { null },
     renderBitmap: suspend (Int, Int, Int?) -> Bitmap?,
     renderPageRegion: suspend (Int, NormalizedRect, Int, Int) -> Bitmap? = { _, _, _, _ -> null },
     viewportZoomProvider: () -> ViewportZoomState = { ViewportZoomState() },
@@ -218,7 +224,7 @@ fun ReaderPageView(
     var cleanSnapshot by remember(pageIndex) { mutableStateOf<CleanPageSnapshot?>(null) }
     var zoomTileSnapshot by remember(pageIndex) { mutableStateOf<ZoomTileSnapshot?>(null) }
     val pageCoordsRef = remember(pageIndex) { arrayOfNulls<LayoutCoordinates>(1) }
-    val displayedRev = normalSnapshot?.revision ?: -1
+    val displayedRev = normalSnapshot?.takeIf { !it.isPreview }?.revision ?: -1
 
     val selectedOnThisPage = selectedAnnotation?.takeIf { it.pageIndex == pageIndex }
     val unrenderedOverlays = pendingOverlays.filter { displayedRev < it.targetRevision }
@@ -280,18 +286,58 @@ fun ReaderPageView(
             .onGloballyPositioned { pageCoordsRef[0] = it },
         contentAlignment = Alignment.Center,
     ) {
-        val targetWidthPx = with(density) { maxWidth.roundToPx() }.coerceIn(320, 3600)
-
-        // Normal finalized PDF bitmap loader (updates bitmap + rendered revision atomically).
-        LaunchedEffect(pageIndex, isCropReady, targetWidthPx, cropRect, renderEpoch, pageRevision) {
-            if (isCropReady) {
-                val requestedRev = pageRevision
-                val requestedCrop = cropRect
-                val rendered = renderBitmap(pageIndex, targetWidthPx, null)
-                if (rendered != null) {
-                    normalSnapshot = NormalPageSnapshot(bitmap = rendered, revision = requestedRev, cropRect = requestedCrop)
-                    latestOnRevisionRendered(pageIndex, requestedRev)
+        val targetWidthPx = with(density) { maxWidth.roundToPx() }.coerceIn(320, 1440)
+        val cachedInitial = remember(pageIndex, isCropReady, targetWidthPx, cropRect, renderEpoch, pageRevision) {
+            if (!isCropReady) {
+                null
+            } else {
+                getCachedPageBitmap(pageIndex, targetWidthPx)?.let {
+                    NormalPageSnapshot(it, pageRevision, cropRect, renderEpoch, isPreview = false)
+                } ?: getCachedPreviewBitmap(pageIndex)?.let {
+                    NormalPageSnapshot(it, -1, cropRect, renderEpoch, isPreview = true)
                 }
+            }
+        }
+
+        // Progressive PDF bitmap loader: sync cache -> fast preview -> crisp full-resolution page.
+        // Pauses new renders while scrubbing the side handle so destination pages appear immediately on release.
+        LaunchedEffect(pageIndex, isCropReady, isScrubbing, targetWidthPx, cropRect, renderEpoch, pageRevision) {
+            if (!isCropReady || isScrubbing) return@LaunchedEffect
+            val requestedRev = pageRevision
+            val requestedCrop = cropRect
+            val requestedEpoch = renderEpoch
+
+            val cachedFull = getCachedPageBitmap(pageIndex, targetWidthPx)
+            if (cachedFull != null && !cachedFull.isRecycled) {
+                normalSnapshot = NormalPageSnapshot(cachedFull, requestedRev, requestedCrop, requestedEpoch, isPreview = false)
+                latestOnRevisionRendered(pageIndex, requestedRev)
+                return@LaunchedEffect
+            }
+
+            val currentValid = normalSnapshot?.takeIf {
+                it.cropRect == requestedCrop && it.renderEpoch == requestedEpoch && !it.bitmap.isRecycled
+            }
+            if (currentValid == null) {
+                val cachedPrev = getCachedPreviewBitmap(pageIndex)
+                if (cachedPrev != null && !cachedPrev.isRecycled) {
+                    normalSnapshot = NormalPageSnapshot(cachedPrev, -1, requestedCrop, requestedEpoch, isPreview = true)
+                } else {
+                    val previewBmp = renderPreviewBitmap(pageIndex)
+                    if (previewBmp != null && !previewBmp.isRecycled) {
+                        val cur = normalSnapshot
+                        val alreadyFull = cur != null && !cur.isPreview &&
+                            cur.revision == requestedRev && cur.cropRect == requestedCrop && cur.renderEpoch == requestedEpoch
+                        if (!alreadyFull) {
+                            normalSnapshot = NormalPageSnapshot(previewBmp, -1, requestedCrop, requestedEpoch, isPreview = true)
+                        }
+                    }
+                }
+            }
+
+            val rendered = renderBitmap(pageIndex, targetWidthPx, null)
+            if (rendered != null && !rendered.isRecycled) {
+                normalSnapshot = NormalPageSnapshot(rendered, requestedRev, requestedCrop, requestedEpoch, isPreview = false)
+                latestOnRevisionRendered(pageIndex, requestedRev)
             }
         }
 
@@ -416,8 +462,11 @@ fun ReaderPageView(
             }?.bitmap
         }
         val isShowingClean = activeHiddenObj != null && activeCleanBitmap != null
-        val currentBmp = if (isShowingClean) activeCleanBitmap else normalSnapshot?.bitmap
-        val contentScale = if (isShowingClean || normalSnapshot?.cropRect == cropRect) {
+        val activeNormal = normalSnapshot?.takeIf {
+            it.cropRect == cropRect && it.renderEpoch == renderEpoch && !it.bitmap.isRecycled
+        } ?: cachedInitial
+        val currentBmp = if (isShowingClean) activeCleanBitmap else activeNormal?.bitmap
+        val contentScale = if (isShowingClean || activeNormal?.cropRect == cropRect) {
             ContentScale.FillBounds
         } else {
             ContentScale.Fit

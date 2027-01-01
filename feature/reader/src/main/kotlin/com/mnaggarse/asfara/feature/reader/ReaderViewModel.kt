@@ -169,11 +169,18 @@ class ReaderViewModel @Inject constructor(
     val events = _events.asSharedFlow()
 
     private var session: PdfDocumentSession? = null
+    private val renderScheduler = PageRenderScheduler(viewModelScope, maxPrefetchDistance = 8)
     private var autoSaveJob: Job? = null
     private var searchJob: Job? = null
     private var prefetchJob: Job? = null
     private var coverRefreshJob: Job? = null
     private var activeThemeJob: Job? = null
+    @Volatile private var isScrubbing: Boolean = false
+    @Volatile private var basePageWidthPx: Int = 0
+    @Volatile private var outlineLoaded: Boolean = false
+    @Volatile private var fullAnnotationsLoaded: Boolean = false
+    @Volatile private var textSupportChecked: Boolean = false
+    private val loadedAnnotationPages = HashSet<Int>()
     private data class SavedReadingPosition(
         val page: Int,
         val anchorPage: Int,
@@ -215,12 +222,54 @@ class ReaderViewModel @Inject constructor(
         null
     }
 
-    private val bitmapCacheMaxBytes = (Runtime.getRuntime().maxMemory() / 8L)
-        .coerceIn(16L * 1024 * 1024, 64L * 1024 * 1024)
+    private val fullResCacheMaxBytes = (Runtime.getRuntime().maxMemory() / 6L)
+        .coerceIn(24L * 1024 * 1024, 72L * 1024 * 1024)
         .toInt()
 
-    private val bitmapCache = object : LruCache<String, Bitmap>(bitmapCacheMaxBytes) {
+    private val fullResCache = object : LruCache<String, Bitmap>(fullResCacheMaxBytes) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
+    private val previewCacheMaxBytes = 10 * 1024 * 1024
+
+    private val previewCache = object : LruCache<String, Bitmap>(previewCacheMaxBytes) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
+    private fun cropKeyFor(crop: CropSettings, rect: NormalizedRect): String =
+        "${crop.autoCrop}_${rect.left}_${rect.top}_${rect.right}_${rect.bottom}"
+
+    private fun fullResCacheKey(pageIndex: Int, widthPx: Int, state: ReaderUiState = _uiState.value): String {
+        val rev = state.pageRevisions[pageIndex] ?: 0
+        val cropRect = state.effectiveCropRectForPage(pageIndex)
+        val exactWidth = widthPx.coerceIn(64, MAX_BASE_WIDTH_PX)
+        return "${pageIndex}_${exactWidth}_${cropKeyFor(state.cropSettings, cropRect)}_${state.renderEpoch}_$rev"
+    }
+
+    private fun previewCacheKey(pageIndex: Int, state: ReaderUiState = _uiState.value): String {
+        val rev = state.pageRevisions[pageIndex] ?: 0
+        val cropRect = state.effectiveCropRectForPage(pageIndex)
+        return "p_${pageIndex}_${PREVIEW_WIDTH_PX}_${cropKeyFor(state.cropSettings, cropRect)}_${state.renderEpoch}_$rev"
+    }
+
+    fun setPageBaseWidthPx(widthPx: Int) {
+        val clamped = widthPx.coerceIn(320, MAX_BASE_WIDTH_PX)
+        if (clamped == basePageWidthPx) return
+        val wasUnset = basePageWidthPx == 0
+        basePageWidthPx = clamped
+        if (wasUnset && _uiState.value.pageCount > 0) {
+            prefetchAround(_uiState.value.currentPage)
+        }
+    }
+
+    fun getCachedPageBitmap(pageIndex: Int, widthPx: Int): Bitmap? {
+        val key = fullResCacheKey(pageIndex, widthPx)
+        return fullResCache.get(key)?.takeIf { !it.isRecycled }
+    }
+
+    fun getCachedPreviewBitmap(pageIndex: Int): Bitmap? {
+        val key = previewCacheKey(pageIndex)
+        return previewCache.get(key)?.takeIf { !it.isRecycled }
     }
 
     init {
@@ -349,8 +398,12 @@ class ReaderViewModel @Inject constructor(
                     scrollAnchorPage = initialAnchorPage,
                     scrollOffsetFraction = initialOffsetFraction,
                 )
-                loadOutlineAndAnnotations()
-                prefetchAround(initialPage)
+                outlineLoaded = false
+                fullAnnotationsLoaded = false
+                textSupportChecked = false
+                loadedAnnotationPages.clear()
+                prefetchAround(initialPage, immediate = true)
+                scheduleDeferredMetadata(initialPage)
             }
             OpenSessionResult.NeedsPassword -> {
                 _uiState.update { it.copy(isLoading = false, needsPassword = true, wrongPassword = false) }
@@ -382,61 +435,229 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
-    private fun loadOutlineAndAnnotations() {
+    private fun scheduleDeferredMetadata(initialPage: Int) {
         val s = session ?: return
         viewModelScope.launch {
-            val outline = runCatching { s.getOutline() }.getOrDefault(emptyList())
-            val annots = runCatching { s.getAnnotations(-1) }.getOrDefault(emptyList())
-            _uiState.update {
-                it.copy(
-                    outline = outline,
-                    allAnnotations = annots,
-                    annotationsByPage = annots.groupBy { a -> a.pageIndex },
-                )
+            renderScheduler.enqueue(
+                key = "meta:page_annots:$initialPage",
+                pageIndex = initialPage,
+                priority = RenderPriority.METADATA,
+            ) {
+                loadAnnotationsForPageLocked(s, initialPage)
             }
-            val hasText = runCatching { s.hasExtractableText(_uiState.value.currentPage) }.getOrDefault(false)
-            _uiState.update { it.copy(supportsTextExtraction = hasText) }
+            renderScheduler.enqueue(
+                key = "meta:outline",
+                pageIndex = null,
+                priority = RenderPriority.METADATA,
+            ) {
+                if (!outlineLoaded) {
+                    val outline = runCatching { s.getOutline() }.getOrDefault(emptyList())
+                    outlineLoaded = true
+                    _uiState.update { it.copy(outline = outline) }
+                }
+            }
+            renderScheduler.enqueue(
+                key = "meta:text_support",
+                pageIndex = null,
+                priority = RenderPriority.METADATA,
+            ) {
+                if (!textSupportChecked) {
+                    val boxes = runCatching { s.getPageTextHitboxes(_uiState.value.currentPage) }.getOrDefault(emptyList())
+                    val hasText = boxes.any { box -> box.text.any { ch -> !ch.isWhitespace() } }
+                    if (hasText) {
+                        textSupportChecked = true
+                        _uiState.update { it.copy(supportsTextExtraction = true) }
+                    }
+                }
+            }
+            // Never run getAnnotations(-1) automatically on background open: scanning every page object
+            // in large PDFs blocks the single native worker for seconds during scrubbing/fast scrolling.
             val coverPath = _uiState.value.book?.coverPath
             if (coverPath.isNullOrBlank() || !File(coverPath).exists()) {
-                refreshBookCover()
+                renderScheduler.enqueue(
+                    key = "meta:cover",
+                    pageIndex = null,
+                    priority = RenderPriority.METADATA,
+                ) {
+                    refreshBookCoverSuspend()
+                }
             }
         }
     }
 
-    private fun refreshBookCover() {
+    fun ensureMetadataLoaded() {
         val s = session ?: return
-        val book = _uiState.value.book ?: return
+        viewModelScope.launch {
+            if (!outlineLoaded) {
+                renderScheduler.enqueue(
+                    key = "meta:outline",
+                    pageIndex = null,
+                    priority = RenderPriority.ADJACENT_FULL,
+                ) {
+                    if (!outlineLoaded) {
+                        val outline = runCatching { s.getOutline() }.getOrDefault(emptyList())
+                        outlineLoaded = true
+                        _uiState.update { it.copy(outline = outline) }
+                    }
+                }
+            }
+            if (!fullAnnotationsLoaded && dirtyVersion == 0L) {
+                renderScheduler.enqueue(
+                    key = "meta:all_annots",
+                    pageIndex = null,
+                    priority = RenderPriority.ADJACENT_FULL,
+                ) {
+                    loadAllAnnotationsIfNeeded(s)
+                }
+            }
+            if (!textSupportChecked) {
+                renderScheduler.enqueue(
+                    key = "meta:text_support_full",
+                    pageIndex = null,
+                    priority = RenderPriority.ADJACENT_FULL,
+                ) {
+                    if (!textSupportChecked) {
+                        val hasText = runCatching { s.hasExtractableText(_uiState.value.currentPage) }.getOrDefault(false)
+                        textSupportChecked = true
+                        _uiState.update { it.copy(supportsTextExtraction = hasText) }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun loadAnnotationsForPageLocked(s: PdfDocumentSession, pageIndex: Int) {
+        if (fullAnnotationsLoaded || pageIndex in loadedAnnotationPages) return
+        val pageAnnots = runCatching { s.getAnnotations(pageIndex) }.getOrDefault(emptyList())
+        loadedAnnotationPages.add(pageIndex)
+        if (pageAnnots.isEmpty()) return
+        _uiState.update { st ->
+            if (fullAnnotationsLoaded) return@update st
+            val merged = (st.allAnnotations.filter { it.pageIndex != pageIndex } + pageAnnots)
+                .sortedWith(compareBy({ it.pageIndex }, { it.objNum }))
+            st.copy(
+                allAnnotations = merged,
+                annotationsByPage = merged.groupBy { it.pageIndex },
+            )
+        }
+    }
+
+    private suspend fun loadAllAnnotationsIfNeeded(s: PdfDocumentSession) {
+        if (fullAnnotationsLoaded || dirtyVersion > 0L || _uiState.value.annotateMode) return
+        val annots = runCatching { s.getAnnotations(-1) }.getOrDefault(emptyList())
+        if (dirtyVersion > 0L || _uiState.value.annotateMode) return
+        fullAnnotationsLoaded = true
+        _uiState.update {
+            it.copy(
+                allAnnotations = annots,
+                annotationsByPage = annots.groupBy { a -> a.pageIndex },
+            )
+        }
+    }
+
+    private fun refreshBookCover() {
         coverRefreshJob?.cancel()
         coverRefreshJob = viewModelScope.launch {
-            val bmp = runCatching { s.renderCoverBitmap() }.getOrNull() ?: return@launch
-            try {
-                val uri = Uri.parse(book.uri)
-                val currentPath = _uiState.value.book?.coverPath ?: book.coverPath
-                val newPath = pdfEngineManager.saveCoverBitmap(uri, bmp, currentPath) ?: return@launch
-                libraryRepository.updateCoverPath(bookId, newPath)
-                _uiState.update { st ->
-                    st.copy(book = st.book?.copy(coverPath = newPath))
-                }
-            } finally {
-                if (!bmp.isRecycled) bmp.recycle()
+            renderScheduler.enqueue(
+                key = "meta:cover_refresh",
+                pageIndex = null,
+                priority = RenderPriority.METADATA,
+            ) {
+                refreshBookCoverSuspend()
             }
+        }
+    }
+
+    private suspend fun refreshBookCoverSuspend() {
+        val s = session ?: return
+        val book = _uiState.value.book ?: return
+        val bmp = runCatching { s.renderCoverBitmap() }.getOrNull() ?: return
+        try {
+            val uri = Uri.parse(book.uri)
+            val currentPath = _uiState.value.book?.coverPath ?: book.coverPath
+            val newPath = pdfEngineManager.saveCoverBitmap(uri, bmp, currentPath) ?: return
+            libraryRepository.updateCoverPath(bookId, newPath)
+            _uiState.update { st ->
+                st.copy(book = st.book?.copy(coverPath = newPath))
+            }
+        } finally {
+            if (!bmp.isRecycled) bmp.recycle()
         }
     }
 
     suspend fun getPageDimensions(pageIndex: Int): PageDimensions {
         _uiState.value.pageDimensions[pageIndex]?.let { return it }
         val s = session ?: return PageDimensions(595f, 842f)
-        val dims = runSafelyOrNull { s.getPageDimensions(pageIndex) } ?: return PageDimensions(595f, 842f)
-        _uiState.update { it.copy(pageDimensions = it.pageDimensions + (pageIndex to dims)) }
-        return dims
+        val priority = priorityForPage(pageIndex, isPreview = false, isPrefetch = false)
+        return renderScheduler.submit(
+            key = "dims:$pageIndex",
+            pageIndex = pageIndex,
+            priority = priority,
+        ) {
+            _uiState.value.pageDimensions[pageIndex]?.let { return@submit it }
+            val dims = runSafelyOrNull { s.getPageDimensions(pageIndex) } ?: return@submit PageDimensions(595f, 842f)
+            _uiState.update { it.copy(pageDimensions = it.pageDimensions + (pageIndex to dims)) }
+            dims
+        }
     }
 
     suspend fun ensurePagePrepared(pageIndex: Int): PageDimensions {
-        val dims = getPageDimensions(pageIndex)
+        val dims = _uiState.value.pageDimensions[pageIndex] ?: getPageDimensions(pageIndex)
         if (_uiState.value.cropSettings.autoCrop && !_uiState.value.smartCrops.containsKey(pageIndex)) {
-            computeSmartCropIfNeeded(pageIndex)
+            val priority = priorityForPage(pageIndex, isPreview = true, isPrefetch = false)
+            renderScheduler.submit(
+                key = "crop:$pageIndex",
+                pageIndex = pageIndex,
+                priority = priority,
+            ) {
+                computeSmartCropIfNeeded(pageIndex)
+            }
         }
         return dims
+    }
+
+    fun setScrubbing(active: Boolean, targetPage: Int? = null) {
+        isScrubbing = active
+        if (active) {
+            prefetchJob?.cancel()
+            viewModelScope.launch {
+                renderScheduler.cancelQueuedPrefetch(keepWithinDistance = -1)
+            }
+        } else if (targetPage != null) {
+            val clamped = targetPage.coerceIn(0, (_uiState.value.pageCount - 1).coerceAtLeast(0))
+            _uiState.update {
+                it.copy(
+                    currentPage = clamped,
+                    scrollAnchorPage = clamped,
+                    scrollOffsetFraction = 0f,
+                    selectedAnnotation = if (clamped != it.currentPage) null else it.selectedAnnotation,
+                    hiddenAnnotObjNum = if (clamped != it.currentPage) null else it.hiddenAnnotObjNum,
+                )
+            }
+            viewModelScope.launch {
+                renderScheduler.updateFocusPage(clamped, cancelPrefetchBeyond = 1)
+            }
+            prefetchAround(clamped, immediate = true)
+            pendingProgress = SavedReadingPosition(clamped, clamped, 0f)
+            progressSaveJob?.cancel()
+            progressSaveJob = viewModelScope.launch {
+                delay(1_000L)
+                flushProgress()
+            }
+        }
+    }
+
+    private fun priorityForPage(pageIndex: Int, isPreview: Boolean, isPrefetch: Boolean): RenderPriority {
+        val dist = kotlin.math.abs(pageIndex - _uiState.value.currentPage)
+        return when {
+            isPrefetch && isPreview -> RenderPriority.PREFETCH_PREVIEW
+            isPrefetch -> if (dist <= 1) RenderPriority.ADJACENT_FULL else RenderPriority.PREFETCH_FULL
+            isPreview && dist == 0 -> RenderPriority.VISIBLE_PREVIEW
+            dist == 0 -> RenderPriority.VISIBLE_FULL
+            dist == 1 -> if (isPreview) RenderPriority.VISIBLE_PREVIEW else RenderPriority.ADJACENT_FULL
+            isPreview -> RenderPriority.PREFETCH_PREVIEW
+            else -> RenderPriority.PREFETCH_FULL
+        }
     }
 
     private fun cleanBitmapKey(pageIndex: Int, hiddenAnnotObjNum: Int, widthPx: Int): String {
@@ -468,8 +689,10 @@ class ReaderViewModel @Inject constructor(
     }
 
     private fun evictPageFromBitmapCache(pageIndex: Int) {
-        val prefix = "${pageIndex}_"
-        bitmapCache.snapshot().keys.filter { it.startsWith(prefix) }.forEach { bitmapCache.remove(it) }
+        val fullPrefix = "${pageIndex}_"
+        fullResCache.snapshot().keys.filter { it.startsWith(fullPrefix) }.forEach { fullResCache.remove(it) }
+        val prevPrefix = "p_${pageIndex}_"
+        previewCache.snapshot().keys.filter { it.startsWith(prevPrefix) }.forEach { previewCache.remove(it) }
     }
 
     fun onPageRevisionRendered(pageIndex: Int, renderedRevision: Int) {
@@ -498,26 +721,79 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
+    suspend fun renderPreviewBitmap(pageIndex: Int): Bitmap? {
+        activeThemeJob?.join()
+        val s = session ?: return null
+        val state = _uiState.value
+        val cacheKey = previewCacheKey(pageIndex, state)
+        previewCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return it }
+
+        val priority = priorityForPage(pageIndex, isPreview = true, isPrefetch = false)
+        return renderScheduler.submit(
+            key = "prev:$cacheKey",
+            pageIndex = pageIndex,
+            priority = priority,
+        ) {
+            renderPreviewInternalLocked(s, pageIndex)
+        }
+    }
+
+    private suspend fun renderPreviewInternalLocked(s: PdfDocumentSession, pageIndex: Int): Bitmap? {
+        val state = _uiState.value
+        if (state.cropSettings.autoCrop && !state.smartCrops.containsKey(pageIndex)) {
+            computeSmartCropIfNeeded(pageIndex)
+        }
+        val latest = _uiState.value
+        val cacheKey = previewCacheKey(pageIndex, latest)
+        previewCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return it }
+        val cropRect = latest.effectiveCropRectForPage(pageIndex)
+        val bmp = runSafelyOrNull {
+            s.renderPage(pageIndex, PREVIEW_WIDTH_PX, cropRect, preview = true, useRgb565 = true)
+        }
+        if (bmp != null) {
+            previewCache.put(cacheKey, bmp)
+        }
+        return bmp
+    }
+
     suspend fun renderPageBitmap(pageIndex: Int, widthPx: Int, hiddenAnnotObjNum: Int? = null): Bitmap? {
         activeThemeJob?.join()
         val s = session ?: return null
+        if (hiddenAnnotObjNum != null) {
+            return getOrRenderCleanBitmap(pageIndex, hiddenAnnotObjNum, widthPx)
+        }
+        val exactWidth = widthPx.coerceIn(64, MAX_BASE_WIDTH_PX)
+        val initialKey = fullResCacheKey(pageIndex, exactWidth)
+        fullResCache.get(initialKey)?.takeIf { !it.isRecycled }?.let { return it }
+
+        val priority = priorityForPage(pageIndex, isPreview = false, isPrefetch = false)
+        return renderScheduler.submit(
+            key = "full:$initialKey",
+            pageIndex = pageIndex,
+            priority = priority,
+        ) {
+            renderFullResInternalLocked(s, pageIndex, exactWidth)
+        }
+    }
+
+    private suspend fun renderFullResInternalLocked(
+        s: PdfDocumentSession,
+        pageIndex: Int,
+        exactWidth: Int,
+    ): Bitmap? {
         val preState = _uiState.value
         if (preState.cropSettings.autoCrop && !preState.smartCrops.containsKey(pageIndex)) {
             computeSmartCropIfNeeded(pageIndex)
         }
-        if (hiddenAnnotObjNum != null) {
-            return getOrRenderCleanBitmap(pageIndex, hiddenAnnotObjNum, widthPx)
-        }
         val state = _uiState.value
-        val rev = state.pageRevisions[pageIndex] ?: 0
+        val cacheKey = fullResCacheKey(pageIndex, exactWidth, state)
+        fullResCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return it }
         val cropRect = state.effectiveCropRectForPage(pageIndex)
-        val exactWidth = widthPx.coerceIn(64, 3600)
-        val cacheKey = "${pageIndex}_${exactWidth}_${cropRect.left}_${cropRect.top}_${cropRect.right}_${cropRect.bottom}_${state.renderEpoch}_$rev"
-        bitmapCache.get(cacheKey)?.let { if (!it.isRecycled) return it }
-
-        val bmp = runSafelyOrNull { s.renderPage(pageIndex, exactWidth, cropRect, preview = false) }
+        val bmp = runSafelyOrNull {
+            s.renderPage(pageIndex, exactWidth, cropRect, preview = false, useRgb565 = true)
+        }
         if (bmp != null) {
-            bitmapCache.put(cacheKey, bmp)
+            fullResCache.put(cacheKey, bmp)
         }
         return bmp
     }
@@ -637,6 +913,11 @@ class ReaderViewModel @Inject constructor(
                 canRedo = false,
             )
         }
+        ensureMetadataLoaded()
+        val s = session ?: return
+        viewModelScope.launch {
+            s.prepareForEditing()
+        }
     }
 
     fun saveAndExitAnnotateMode() {
@@ -741,29 +1022,118 @@ class ReaderViewModel @Inject constructor(
             )
         }
         if (crop.autoCrop) failedSmartCropPages.clear()
-        bitmapCache.evictAll()
+        fullResCache.evictAll()
+        previewCache.evictAll()
         cleanBitmapEntry = null
         viewModelScope.launch {
+            renderScheduler.cancelQueuedByPrefix("full:")
+            renderScheduler.cancelQueuedByPrefix("prev:")
             libraryRepository.updateCropPrefs(bookId, crop)
-            if (crop.autoCrop) prefetchAround(_uiState.value.currentPage)
+            prefetchAround(_uiState.value.currentPage)
         }
     }
 
-    private fun prefetchAround(centerPage: Int) {
+    private fun prefetchAround(centerPage: Int, immediate: Boolean = false) {
+        if (isScrubbing) return
+        val s = session ?: return
         val count = _uiState.value.pageCount
         if (count <= 0) return
+        val widthPx = basePageWidthPx
         prefetchJob?.cancel()
         prefetchJob = viewModelScope.launch {
-            val order = listOf(0, 1, 2, -1, 3, 4, -2)
+            renderScheduler.updateFocusPage(centerPage)
+            if (!immediate) {
+                delay(90L)
+                if (isScrubbing) return@launch
+            }
+
+            val adjacentPages = listOf(1, -1)
                 .map { centerPage + it }
                 .filter { it in 0 until count }
-            for (page in order) {
-                getPageDimensions(page)
-                if (_uiState.value.cropSettings.autoCrop) {
-                    computeSmartCropIfNeeded(page)
+            val previewOffsets = listOf(2, -2, 3, 4, -3, 5, 6)
+                .map { centerPage + it }
+                .filter { it in 0 until count }
+            val fullPrefetchOffsets = listOf(2, -2, 3)
+                .map { centerPage + it }
+                .filter { it in 0 until count }
+
+            if (!fullAnnotationsLoaded && centerPage !in loadedAnnotationPages) {
+                renderScheduler.enqueue(
+                    key = "meta:page_annots:$centerPage",
+                    pageIndex = centerPage,
+                    priority = RenderPriority.METADATA,
+                ) {
+                    loadAnnotationsForPageLocked(s, centerPage)
+                }
+            }
+
+            // Adjacent pages (±1) get full-res right after the active visible page.
+            for (page in adjacentPages) {
+                if (widthPx > 0) {
+                    val key = fullResCacheKey(page, widthPx)
+                    if (fullResCache.get(key) == null) {
+                        renderScheduler.enqueue(
+                            key = "full:$key",
+                            pageIndex = page,
+                            priority = RenderPriority.ADJACENT_FULL,
+                        ) {
+                            getPageDimensionsInternal(s, page)
+                            renderFullResInternalLocked(s, page, widthPx)
+                        }
+                    }
+                } else {
+                    renderScheduler.enqueue(
+                        key = "prep:$page",
+                        pageIndex = page,
+                        priority = RenderPriority.ADJACENT_FULL,
+                    ) {
+                        getPageDimensionsInternal(s, page)
+                        if (_uiState.value.cropSettings.autoCrop) {
+                            computeSmartCropIfNeeded(page)
+                        }
+                    }
+                }
+            }
+
+            // Fast low-res previews for fast scrolling across nearby pages.
+            for (page in previewOffsets) {
+                val pKey = previewCacheKey(page)
+                if (previewCache.get(pKey) == null) {
+                    renderScheduler.enqueue(
+                        key = "prev:$pKey",
+                        pageIndex = page,
+                        priority = RenderPriority.PREFETCH_PREVIEW,
+                    ) {
+                        getPageDimensionsInternal(s, page)
+                        renderPreviewInternalLocked(s, page)
+                    }
+                }
+            }
+
+            // Full-res background upgrade for pages ±2..+3 when idle.
+            if (widthPx > 0) {
+                for (page in fullPrefetchOffsets) {
+                    val fKey = fullResCacheKey(page, widthPx)
+                    if (fullResCache.get(fKey) == null) {
+                        renderScheduler.enqueue(
+                            key = "full:$fKey",
+                            pageIndex = page,
+                            priority = RenderPriority.PREFETCH_FULL,
+                        ) {
+                            getPageDimensionsInternal(s, page)
+                            renderFullResInternalLocked(s, page, widthPx)
+                        }
+                    }
                 }
             }
         }
+    }
+
+    private suspend fun getPageDimensionsInternal(s: PdfDocumentSession, pageIndex: Int): PageDimensions {
+        _uiState.value.pageDimensions[pageIndex]?.let { return it }
+        val dims = runSafelyOrNull { s.getPageDimensions(pageIndex) } ?: return PageDimensions(595f, 842f)
+        _uiState.update { it.copy(pageDimensions = it.pageDimensions + (pageIndex to dims)) }
+        return dims
     }
 
     private suspend fun computeSmartCropIfNeeded(pageIndex: Int) {
@@ -784,13 +1154,17 @@ class ReaderViewModel @Inject constructor(
 
     fun updateThemeConfig(theme: ReaderThemeConfig) {
         _uiState.update { it.copy(themeConfig = theme, renderEpoch = it.renderEpoch + 1) }
-        bitmapCache.evictAll()
+        fullResCache.evictAll()
+        previewCache.evictAll()
         cleanBitmapEntry = null
         val prevThemeJob = activeThemeJob
         activeThemeJob = viewModelScope.launch {
+            renderScheduler.cancelQueuedByPrefix("full:")
+            renderScheduler.cancelQueuedByPrefix("prev:")
             prevThemeJob?.join()
             libraryRepository.updateColorPrefs(bookId, theme)
             session?.setThemeConfig(theme)
+            prefetchAround(_uiState.value.currentPage)
         }
     }
 
@@ -1674,12 +2048,14 @@ class ReaderViewModel @Inject constructor(
 
     override fun onCleared() {
         isCleared = true
+        renderScheduler.close()
         autoSaveJob?.cancel()
         progressSaveJob?.cancel()
         prefetchJob?.cancel()
         coverRefreshJob?.cancel()
         activeThemeJob?.cancel()
-        bitmapCache.evictAll()
+        fullResCache.evictAll()
+        previewCache.evictAll()
         cleanBitmapEntry = null
 
         val lastPosition = pendingProgress
@@ -1709,5 +2085,10 @@ class ReaderViewModel @Inject constructor(
             }
         }
         super.onCleared()
+    }
+
+    companion object {
+        private const val PREVIEW_WIDTH_PX = 360
+        private const val MAX_BASE_WIDTH_PX = 1440
     }
 }
