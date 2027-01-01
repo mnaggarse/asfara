@@ -1442,7 +1442,11 @@ class PdfDocumentSession internal constructor(
         private fun isCombiningArabicMarkOnly(text: String): Boolean {
             if (text.isEmpty()) return false
             return text.all { ch ->
-                ch in '\u064B'..'\u065F' || ch == '\u0670' || ch in '\u06D6'..'\u06ED'
+                ch in '\u0610'..'\u061A' ||
+                    ch in '\u064B'..'\u065F' ||
+                    ch == '\u0670' ||
+                    ch in '\u06D6'..'\u06ED' ||
+                    ch in '\uFE70'..'\uFE7F'
             }
         }
 
@@ -1475,6 +1479,7 @@ class PdfDocumentSession internal constructor(
             var coreTop = 0f
             var coreBottom = 0f
             var startedWithSmallBox = false
+            var startedOnlyWithCombining = false
             var lineMinLeft = 1f
             var lineMaxRight = 0f
             var prevLeft = Float.NaN
@@ -1484,6 +1489,7 @@ class PdfDocumentSession internal constructor(
             fun resetLine() {
                 activeLineId = -1L
                 startedWithSmallBox = false
+                startedOnlyWithCombining = false
                 lineMinLeft = 1f
                 lineMaxRight = 0f
                 prevLeft = Float.NaN
@@ -1508,7 +1514,8 @@ class PdfDocumentSession internal constructor(
                     coreTop = r.top
                     coreBottom = r.bottom
                     startedWithSmallBox = bh < medCharH * 0.78f
-                    if (!isWhitespace) {
+                    startedOnlyWithCombining = isCombining
+                    if (!isWhitespace && !isCombining) {
                         lineMinLeft = r.left
                         lineMaxRight = r.right
                         prevLeft = r.left
@@ -1519,13 +1526,30 @@ class PdfDocumentSession internal constructor(
                     continue
                 }
 
+                val coreH = (coreBottom - coreTop).coerceAtLeast(medCharH * 0.5f).coerceAtLeast(1e-4f)
+                val coreCenterY = (coreTop + coreBottom) * 0.5f
+
                 if (isCombining) {
-                    out.add(box.copy(lineKey = activeLineId))
+                    if (startedOnlyWithCombining || abs(bCenterY - coreCenterY) <= max(coreH, medCharH) * 1.8f) {
+                        if (startedOnlyWithCombining) {
+                            coreTop = min(coreTop, r.top)
+                            coreBottom = max(coreBottom, r.bottom)
+                        }
+                        out.add(box.copy(lineKey = activeLineId))
+                    } else {
+                        // Combining batch sits far from the previous line; hold it on a fresh
+                        // combining-only line so the upcoming host baseline claims it.
+                        resetLine()
+                        activeLineId = nextLineId++
+                        coreTop = r.top
+                        coreBottom = r.bottom
+                        startedWithSmallBox = bh < medCharH * 0.78f
+                        startedOnlyWithCombining = true
+                        out.add(box.copy(lineKey = activeLineId))
+                    }
                     continue
                 }
 
-                val coreH = (coreBottom - coreTop).coerceAtLeast(medCharH * 0.5f).coerceAtLeast(1e-4f)
-                val coreCenterY = (coreTop + coreBottom) * 0.5f
                 val overlapY = min(coreBottom, r.bottom) - max(coreTop, r.top)
                 val minH = min(coreH, bh)
 
@@ -1536,6 +1560,12 @@ class PdfDocumentSession internal constructor(
                     lineDir > 0 -> prevLeft - r.left > max(medCharH * 2.2f, lineSpanX * 0.45f)
                     else -> false
                 }
+
+                // Upgrade anchor when MuPDF emits a line's tashkeel run before its base letters.
+                val upgradesCombiningOnly = startedOnlyWithCombining &&
+                    !isWhitespace &&
+                    r.top <= coreBottom + bh * 1.15f &&
+                    r.bottom >= coreTop - bh * 1.15f
 
                 // Upgrade baseline anchor if the line opened with a leading superscript (e.g. "(١) ابن قيم...").
                 val upgradesLeadingSuperscript = startedWithSmallBox &&
@@ -1554,7 +1584,8 @@ class PdfDocumentSession internal constructor(
                     overlapY >= minH * 0.40f &&
                     abs(bCenterY - coreCenterY) <= max(coreH, bh) * 0.54f
 
-                val staysOnCurrentLine = upgradesLeadingSuperscript || isInlineSuperscript || sameNormalBaseline ||
+                val staysOnCurrentLine = upgradesCombiningOnly || upgradesLeadingSuperscript ||
+                    isInlineSuperscript || sameNormalBaseline ||
                     (isWhitespace && abs(bCenterY - coreCenterY) <= coreH * 0.65f)
 
                 if (!staysOnCurrentLine) {
@@ -1563,10 +1594,11 @@ class PdfDocumentSession internal constructor(
                     coreTop = r.top
                     coreBottom = r.bottom
                     startedWithSmallBox = bh < medCharH * 0.78f
-                } else if (upgradesLeadingSuperscript) {
+                } else if (upgradesCombiningOnly || upgradesLeadingSuperscript) {
                     coreTop = r.top
                     coreBottom = r.bottom
-                    startedWithSmallBox = false
+                    startedWithSmallBox = if (upgradesCombiningOnly) bh < medCharH * 0.78f else false
+                    startedOnlyWithCombining = false
                 } else if (!isWhitespace && !isInlineSuperscript && bh >= coreH * 0.80f) {
                     // Gently blend normal-height baseline glyphs without letting superscripts pull coreTop up.
                     coreTop = coreTop * 0.75f + r.top * 0.25f

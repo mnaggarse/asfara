@@ -484,4 +484,172 @@ class ScannedTextBoxDetectorTest {
         assertEquals(1, line1Keys.size)
         assertFalse("Tight lines must receive distinct lineKeys", line0Keys.first() == line1Keys.first())
     }
+
+    @Test
+    fun keepsFullyVowelizedArabicLinesAndTightWordSpacesIntact_withWhiteGap() {
+        val w = 1280
+        val h = 1800
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x111111
+
+        // 4 fully vowelized lines with 2:1 tashkeel bands to baselines (white gaps between them)
+        // and tight 11px inter-word spaces that previously collapsed the whole line into 1 word.
+        val baselines = listOf(220, 304, 388, 472)
+        val wordRanges = listOf(140..380, 392..620, 632..870, 882..1120)
+        for (by in baselines) {
+            for (wr in wordRanges) {
+                fillRect(pixels, w, h, wr.first, by, wr.last, by + 23, ink)
+            }
+            // Upper tashkeel band (h=14px, 4px white gap above baseline): ~42% density, short marks
+            for (x in 148..1100 step 32) {
+                fillRect(pixels, w, h, x, by - 18, x + 12, by - 5, ink)
+            }
+            // Lower tashkeel band (h=12px, 4px white gap below baseline): ~33% density, short marks
+            for (x in 154..1090 step 36) {
+                fillRect(pixels, w, h, x, by + 28, x + 11, by + 39, ink)
+            }
+        }
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        val lines = boxes.groupBy { Triple(it.bandIndex, it.columnLeft, it.lineIndex) }
+            .values
+            .sortedBy { grp -> grp.minOf { it.rect.top } }
+        assertEquals("Expected 4 lines (no standalone tashkeel lines), got: ${lines.size}", 4, lines.size)
+        assertEquals("Expected 16 words (4 per line), got: ${boxes.size}", 16, boxes.size)
+        lines.forEachIndexed { idx, line ->
+            val by = baselines[idx]
+            assertEquals("Line $idx expected 4 distinct words, got: $line", 4, line.size)
+            assertTrue("Line $idx top must include upper tashkeel", line.minOf { it.rect.top } <= (by - 16f) / h)
+            assertTrue("Line $idx bottom must include lower tashkeel", line.maxOf { it.rect.bottom } >= (by + 38f) / h)
+        }
+    }
+
+    @Test
+    fun keepsFullyVowelizedArabicLinesAndTightWordSpacesIntact_whenAscenderBridged() {
+        val w = 1280
+        val h = 1800
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x111111
+
+        // Same 4 fully vowelized lines, but vertical ascender stems bridge upper tashkeel to
+        // baseline across all lines including the topmost and bottommost line.
+        val baselines = listOf(220, 304, 388, 472)
+        val wordRanges = listOf(140..380, 392..620, 632..870, 882..1120)
+        for (by in baselines) {
+            for (wr in wordRanges) {
+                fillRect(pixels, w, h, wr.first, by, wr.last, by + 23, ink)
+                // Thin ascender stems bridging word interior (never inside word spaces)
+                fillRect(pixels, w, h, wr.first + 50, by - 18, wr.first + 54, by, ink)
+                fillRect(pixels, w, h, wr.first + 140, by - 18, wr.first + 144, by, ink)
+            }
+            // Dense upper tashkeel overhanging near inter-word spaces
+            for (x in 148..1100 step 32) {
+                fillRect(pixels, w, h, x, by - 18, x + 12, by - 5, ink)
+            }
+            // Dense lower tashkeel
+            for (x in 154..1090 step 36) {
+                fillRect(pixels, w, h, x, by + 28, x + 11, by + 39, ink)
+            }
+        }
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        val lines = boxes.groupBy { Triple(it.bandIndex, it.columnLeft, it.lineIndex) }
+            .values
+            .sortedBy { grp -> grp.minOf { it.rect.top } }
+        assertEquals("Expected 4 lines (top/bottom tashkeel must not split off), got: ${lines.size}", 4, lines.size)
+        assertEquals("Expected 16 words (4 per line), got: ${boxes.size}", 16, boxes.size)
+        assertTrue(lines.all { it.size == 4 })
+    }
+
+    @Test
+    fun keepsLatinLinesSeparateWhenAllLinesHaveShortStrokeRuns() {
+        val w = 900
+        val h = 700
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x111111
+
+        // Simulate Latin-like vertical letter stems (uniform short horizontal runs on every line).
+        val wordRanges = listOf(120..300, 326..520, 546..740)
+        for (lineIdx in 0 until 5) {
+            val y = 100 + lineIdx * 52
+            for (wr in wordRanges) {
+                for (x in wr.first..wr.last step 8) {
+                    fillRect(pixels, w, h, x, y, x + 3, y + 19, ink)
+                }
+            }
+        }
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        val lines = boxes.groupBy { Triple(it.bandIndex, it.columnLeft, it.lineIndex) }.values.toList()
+        assertEquals("Expected 5 separate Latin-style lines, got: ${lines.size}", 5, lines.size)
+        assertTrue(lines.all { it.size == 3 })
+    }
+
+    @Test
+    fun assignNativeTextLineKeys_attachesPresentationFormAndLeadingTashkeelToHostLine() {
+        val raw = listOf(
+            // Line 0 base chars + Presentation Form-B fatha (\uFE76) & shadda (\uFE7C)
+            TextHitbox(NormalizedRect(0.80f, 0.400f, 0.86f, 0.415f), "ب"),
+            TextHitbox(NormalizedRect(0.80f, 0.394f, 0.82f, 0.399f), "\uFE76"),
+            TextHitbox(NormalizedRect(0.72f, 0.400f, 0.79f, 0.415f), "س"),
+            TextHitbox(NormalizedRect(0.72f, 0.392f, 0.74f, 0.398f), "\uFE7C"),
+            // Line 1 emitted with ALL upper tashkeel BEFORE its base letters (triggers X wrap!)
+            TextHitbox(NormalizedRect(0.82f, 0.436f, 0.84f, 0.441f), "\u064E"),
+            TextHitbox(NormalizedRect(0.55f, 0.436f, 0.57f, 0.441f), "\u064F"),
+            TextHitbox(NormalizedRect(0.28f, 0.436f, 0.30f, 0.441f), "\u0651\u064E"),
+            TextHitbox(NormalizedRect(0.80f, 0.442f, 0.86f, 0.457f), "ال"),
+            TextHitbox(NormalizedRect(0.52f, 0.442f, 0.79f, 0.457f), "حمد"),
+            TextHitbox(NormalizedRect(0.25f, 0.442f, 0.50f, 0.457f), "لله"),
+        )
+        val keyed = PdfDocumentSession.assignNativeTextLineKeys(raw)
+        val line0Keys = keyed.subList(0, 4).map { it.lineKey }.distinct()
+        val line1Keys = keyed.subList(4, 10).map { it.lineKey }.distinct()
+        assertEquals("Line 0 base chars and FE7x tashkeel must share 1 lineKey", 1, line0Keys.size)
+        assertEquals("Line 1 leading tashkeel batch and base chars must share 1 lineKey", 1, line1Keys.size)
+        assertFalse("Line 0 and Line 1 must have distinct lineKeys", line0Keys.first() == line1Keys.first())
+    }
+
+    @Test
+    fun keepsThinArabicBaselinesAttachedToTallerStackedTashkeel() {
+        // Mirrors real printed Arabic geometry measured from a fully vowelized scan:
+        // razor-thin baseline connector (5-7px thick, strong continuous runs) beneath a vertically
+        // taller, flatter upper tashkeel band (13-15px thick, 35% peak density, 20-24px above baseline)
+        // with inter-line pitch ~67px and ascenders bridging baseline to tashkeel.
+        val w = 1075
+        val h = 1500
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x111111
+
+        val baselines = listOf(220, 287, 354, 421)
+        val wordRanges = listOf(126..310, 326..520, 536..730, 746..950)
+        for (by in baselines) {
+            for (wr in wordRanges) {
+                // Thin 5px baseline connector stroke
+                fillRect(pixels, w, h, wr.first, by, wr.last, by + 4, ink)
+                // Narrow vertical ascenders rising into the upper tashkeel band
+                fillRect(pixels, w, h, wr.first + 40, by - 25, wr.first + 43, by, ink)
+                fillRect(pixels, w, h, wr.first + 120, by - 25, wr.first + 123, by, ink)
+            }
+            // Vertically taller (14px) stacked shadda+fatha/damma band centered ~21px above baseline
+            for (x in 135..940 step 22) {
+                fillRect(pixels, w, h, x, by - 28, x + 7, by - 15, ink)
+            }
+            // Lower kasra/descender band
+            for (x in 140..935 step 28) {
+                fillRect(pixels, w, h, x, by + 7, x + 6, by + 15, ink)
+            }
+        }
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        val lines = boxes.groupBy { Triple(it.bandIndex, it.columnLeft, it.lineIndex) }
+            .values
+            .sortedBy { grp -> grp.minOf { it.rect.top } }
+        assertEquals("Expected 4 lines without splitting taller upper tashkeel off, got: ${lines.size}", 4, lines.size)
+        lines.forEachIndexed { idx, line ->
+            val by = baselines[idx]
+            assertEquals("Line $idx expected 4 words, got: $line", 4, line.size)
+            assertTrue("Line $idx must include upper tashkeel", line.minOf { it.rect.top } <= (by - 25f) / h)
+            assertTrue("Line $idx must include baseline and lower tashkeel", line.maxOf { it.rect.bottom } >= (by + 12f) / h)
+        }
+    }
 }

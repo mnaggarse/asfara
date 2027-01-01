@@ -264,4 +264,28 @@ class AnnotationGeometryTest {
         assertTrue("Adjacent line rects must not overlap vertically", rects[0].bottom <= rects[1].top + 1e-4f)
         assertEquals("السطر الأول\nالأخرى(١) ولكن", text)
     }
+
+    @Test
+    fun expandToWord_stopsAtLineKeyNbspAndHorizontalGapWithoutSplittingTashkeel() {
+        val boxes = listOf(
+            // Word 1 on line 0: "بِسْمِ" with widened combining mark boxes
+            TextHitbox(NormalizedRect(0.84f, 0.40f, 0.86f, 0.42f), "ب", lineKey = 0L),
+            TextHitbox(NormalizedRect(0.82f, 0.42f, 0.86f, 0.43f), "\u0650", lineKey = 0L),
+            TextHitbox(NormalizedRect(0.81f, 0.40f, 0.84f, 0.42f), "س", lineKey = 0L),
+            TextHitbox(NormalizedRect(0.81f, 0.39f, 0.83f, 0.40f), "\uFE76", lineKey = 0L),
+            TextHitbox(NormalizedRect(0.79f, 0.40f, 0.81f, 0.42f), "م", lineKey = 0L),
+            // Geometric gap with NO explicit space character -> Word 2 on line 0
+            TextHitbox(NormalizedRect(0.73f, 0.40f, 0.76f, 0.42f), "ا", lineKey = 0L),
+            TextHitbox(NormalizedRect(0.70f, 0.40f, 0.73f, 0.42f), "ل", lineKey = 0L),
+            // Non-breaking space separating Word 2 and Word 3
+            TextHitbox(NormalizedRect(0.69f, 0.40f, 0.70f, 0.42f), "\u00A0", lineKey = 0L),
+            TextHitbox(NormalizedRect(0.66f, 0.40f, 0.69f, 0.42f), "ه", lineKey = 0L),
+            // Different lineKey immediately adjacent with no '\n'
+            TextHitbox(NormalizedRect(0.64f, 0.43f, 0.66f, 0.45f), "و", lineKey = 1L),
+        )
+        assertEquals(0..4, expandToWord(boxes, index = 2))
+        assertEquals(0..4, expandToWord(boxes, index = 3))
+        assertEquals(5..6, expandToWord(boxes, index = 5))
+        assertEquals(8..8, expandToWord(boxes, index = 8))
+    }
 }

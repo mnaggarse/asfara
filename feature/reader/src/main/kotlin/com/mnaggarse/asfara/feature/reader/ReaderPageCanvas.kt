@@ -1595,13 +1595,60 @@ internal fun findNearestHitboxIndex(boxes: List<TextHitbox>, pt: NormalizedPoint
     return bestIdx
 }
 
-private fun expandToWord(boxes: List<TextHitbox>, index: Int, isVisualOnly: Boolean = false): IntRange {
+private fun isCombiningArabicMarkOnly(text: String): Boolean {
+    if (text.isEmpty()) return false
+    return text.all { ch ->
+        ch in '\u0610'..'\u061A' ||
+            ch in '\u064B'..'\u065F' ||
+            ch == '\u0670' ||
+            ch in '\u06D6'..'\u06ED' ||
+            ch in '\uFE70'..'\uFE7F'
+    }
+}
+
+private fun isWordSeparatorChar(ch: Char): Boolean =
+    ch.isWhitespace() ||
+        Character.isSpaceChar(ch) ||
+        ch == '\u00A0' ||
+        ch == '\u2007' ||
+        ch == '\u202F' ||
+        ch == '\u200B' ||
+        ch == '\uFEFF'
+
+internal fun expandToWord(boxes: List<TextHitbox>, index: Int, isVisualOnly: Boolean = false): IntRange {
     if (index !in boxes.indices) return 0..0
     if (isVisualOnly) return index..index
+    val anchor = boxes[index]
+    val anchorKey = anchor.lineKey
+    val refH = anchor.rect.height.coerceAtLeast(0.008f)
+    val maxGap = max(0.008f, refH * 0.45f)
+
+    fun sameWordNeighbor(prevBase: TextHitbox?, candidate: TextHitbox): Boolean {
+        if (candidate.text == "\n") return false
+        if (candidate.text.all { isWordSeparatorChar(it) }) return false
+        if (anchorKey >= 0L && candidate.lineKey >= 0L && candidate.lineKey != anchorKey) return false
+        if (prevBase != null && !isCombiningArabicMarkOnly(candidate.text)) {
+            val gap = max(
+                candidate.rect.left - prevBase.rect.right,
+                prevBase.rect.left - candidate.rect.right,
+            )
+            if (gap > maxGap) return false
+        }
+        return true
+    }
+
     var s = index
+    var prevBaseLeft: TextHitbox? = if (!isCombiningArabicMarkOnly(anchor.text)) anchor else null
+    while (s > 0 && sameWordNeighbor(prevBaseLeft, boxes[s - 1])) {
+        s--
+        if (!isCombiningArabicMarkOnly(boxes[s].text)) prevBaseLeft = boxes[s]
+    }
     var e = index
-    while (s > 0 && boxes[s - 1].text != "\n" && boxes[s - 1].text.any { !it.isWhitespace() }) s--
-    while (e < boxes.lastIndex && boxes[e + 1].text != "\n" && boxes[e + 1].text.any { !it.isWhitespace() }) e++
+    var prevBaseRight: TextHitbox? = if (!isCombiningArabicMarkOnly(anchor.text)) anchor else null
+    while (e < boxes.lastIndex && sameWordNeighbor(prevBaseRight, boxes[e + 1])) {
+        e++
+        if (!isCombiningArabicMarkOnly(boxes[e].text)) prevBaseRight = boxes[e]
+    }
     return s..e
 }
 
@@ -1766,10 +1813,8 @@ private fun groupUnkeyedNativeHitboxesIntoLines(filtered: List<TextHitbox>): Lis
         val r = box.rect
         val bh = r.height.coerceAtLeast(1e-4f)
         val cy = (r.top + r.bottom) * 0.5f
-        val isWs = box.text.all { it.isWhitespace() }
-        val isMark = !isWs && box.text.all { ch ->
-            ch in '\u064B'..'\u065F' || ch == '\u0670' || ch in '\u06D6'..'\u06ED'
-        }
+        val isWs = box.text.all { isWordSeparatorChar(it) }
+        val isMark = !isWs && isCombiningArabicMarkOnly(box.text)
         val current = lines.lastOrNull()
         if (current == null) {
             lines.add(mutableListOf(box))

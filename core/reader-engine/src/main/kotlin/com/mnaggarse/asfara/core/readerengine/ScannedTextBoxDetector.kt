@@ -451,7 +451,21 @@ class ScannedTextBoxDetector : TextBoxDetector {
         val minRowInk = if (col.w < 80) 1 else 2
         val smooth1 = smoothProfile(rowInk)
         val smooth2 = smoothProfile(smooth1)
-        val rhythm = estimateColumnRhythm(smooth1, smooth2, minRowInk, col.h, h)
+        val rhythm = estimateColumnRhythm(
+            binary = binary,
+            w = w,
+            h = h,
+            colX0 = col.x0,
+            colW = col.w,
+            colY0 = col.y0,
+            rawRowInk = rowInk,
+            smooth1 = smooth1,
+            smooth2 = smooth2,
+            stripInk = alignedStrips,
+            skewShift = skewShift,
+            minRowInk = minRowInk,
+            colH = col.h,
+        )
 
         val rawBands = mutableListOf<RowBand>()
         var start = -1
@@ -473,21 +487,37 @@ class ScannedTextBoxDetector : TextBoxDetector {
         for (band in rawBands) {
             unbridgedBands.addAll(
                 splitBridgedBand(
+                    binary = binary,
+                    w = w,
+                    pageH = h,
                     band = band,
+                    colX0 = col.x0,
                     colY0 = col.y0,
                     colW = col.w,
                     rawRowInk = rowInk,
                     smooth1 = smooth1,
                     smooth2 = smooth2,
                     stripInk = alignedStrips,
+                    skewShift = skewShift,
                     rhythm = rhythm,
                     minRowInk = minRowInk,
-                    pageH = h,
                 ),
             )
         }
 
-        val coreLines = mergeDotsAndDiacritics(unbridgedBands, rowInk, col.y0, h, rhythm)
+        val coreLines = mergeDotsAndDiacritics(
+            binary = binary,
+            w = w,
+            pageH = h,
+            colX0 = col.x0,
+            colW = col.w,
+            colY0 = col.y0,
+            rawBands = unbridgedBands,
+            rawRowInk = rowInk,
+            stripInk = alignedStrips,
+            skewShift = skewShift,
+            rhythm = rhythm,
+        )
         val columnLeft = col.x0.toFloat() / w.toFloat()
         var lineIdx = 0
 
@@ -606,6 +636,13 @@ class ScannedTextBoxDetector : TextBoxDetector {
         val refFwhm: Int,
         val refPitch: Int,
         val refPeak: Int,
+        val refStripPeak: Int = 0,
+        val refRunLen: Float = 0f,
+    )
+
+    private data class BandMetrics(
+        val meanRunLen: Float,
+        val maxStripPeak: Int,
     )
 
     private data class CandidatePeak(
@@ -615,31 +652,136 @@ class ScannedTextBoxDetector : TextBoxDetector {
         val f1: Int,
         val b0: Int,
         val b1: Int,
+        val maxStripPeak: Int = 0,
+        val meanRunLen: Float = 0f,
     ) {
         val fwhm: Int get() = (f1 - f0 + 1).coerceAtLeast(2)
     }
 
     /**
-     * Estimates the column's dominant baseline thickness (55%-FWHM), typical peak density, and
-     * line-to-line baseline pitch so interlinear superscripts ("كلمة علوية") and diacritic shoulders
-     * are reliably distinguished from closely spaced or short paragraph-ending lines.
+     * Measures how horizontally continuous (baseline-like) vs fragmented (tashkeel/dot-like) a row
+     * band is across its peak-density rows (>= 78% of local peak), along with its strongest
+     * single-strip density. Sampling peak rows only avoids diluting razor-thin Arabic baselines
+     * with non-connector letter rows above/below the baseline.
+     */
+    private fun measureBandMetrics(
+        binary: ByteArray,
+        w: Int,
+        h: Int,
+        colX0: Int,
+        colW: Int,
+        y0: Int,
+        y1: Int,
+        colY0: Int,
+        rawRowInk: IntArray,
+        stripInk: Array<IntArray>,
+        skewShift: Int,
+    ): BandMetrics {
+        val numStrips = stripInk.size
+        val ly0 = (y0 - colY0).coerceAtLeast(0)
+        val ly1 = (y1 - colY0).coerceAtMost(rawRowInk.lastIndex).coerceAtMost(stripInk[0].lastIndex)
+        var peakInk = 0
+        for (y in ly0..ly1) {
+            if (rawRowInk[y] > peakInk) peakInk = rawRowInk[y]
+        }
+        val rowThresh = if (peakInk > 3) max(2, (peakInk * 0.78f).roundToInt()) else 1
+
+        var maxStripPeak = 0
+        for (y in ly0..ly1) {
+            if (rawRowInk[y] < rowThresh) continue
+            for (s in 0 until numStrips) {
+                val sv = stripInk[s][y]
+                if (sv > maxStripPeak) maxStripPeak = sv
+            }
+        }
+        val colX1 = colX0 + colW - 1
+        var totalInk = 0
+        var totalRuns = 0
+        if (skewShift == 0) {
+            for (y in (colY0 + ly0)..(colY0 + ly1)) {
+                if (y !in 0 until h || rawRowInk[y - colY0] < rowThresh) continue
+                val row = y * w
+                var inRun = false
+                for (x in colX0..colX1) {
+                    if (binary[row + x].toInt() != 0) {
+                        totalInk++
+                        if (!inRun) {
+                            totalRuns++
+                            inRun = true
+                        }
+                    } else {
+                        inRun = false
+                    }
+                }
+            }
+        } else {
+            val dys = IntArray(colW) { lx -> skewDyAtX(colX0 + lx, colX0, colW, skewShift) }
+            for (y in (colY0 + ly0)..(colY0 + ly1)) {
+                if (rawRowInk[y - colY0] < rowThresh) continue
+                var inRun = false
+                for (lx in 0 until colW) {
+                    val imgY = y + dys[lx]
+                    if (imgY in 0 until h && binary[imgY * w + colX0 + lx].toInt() != 0) {
+                        totalInk++
+                        if (!inRun) {
+                            totalRuns++
+                            inRun = true
+                        }
+                    } else {
+                        inRun = false
+                    }
+                }
+            }
+        }
+        val meanRunLen = if (totalRuns > 0) totalInk.toFloat() / totalRuns.toFloat() else 0f
+        return BandMetrics(meanRunLen = meanRunLen, maxStripPeak = maxStripPeak)
+    }
+
+    /**
+     * Real printed Arabic baselines are razor-thin with long connected strokes, while stacked
+     * tashkeel bands are often vertically taller yet fragmented and weaker in every strip.
+     */
+    private fun isDiacriticSignature(
+        maxStripPeak: Int,
+        meanRunLen: Float,
+        refStripPeak: Int,
+        refRunLen: Float,
+    ): Boolean {
+        if (refRunLen <= 0f || refStripPeak <= 0) return false
+        val weakStrip = maxStripPeak < (refStripPeak * 0.74f).roundToInt()
+        val fragmented = meanRunLen < refRunLen * 0.68f
+        return weakStrip && fragmented
+    }
+
+    /**
+     * Estimates the column's dominant baseline thickness (55%-FWHM), typical peak density, local
+     * strip density, horizontal run continuity, and line-to-line pitch from the upper baseline
+     * cluster so dense full-width tashkeel bands cannot poison column rhythm statistics.
      */
     private fun estimateColumnRhythm(
+        binary: ByteArray,
+        w: Int,
+        h: Int,
+        colX0: Int,
+        colW: Int,
+        colY0: Int,
+        rawRowInk: IntArray,
         smooth1: IntArray,
         smooth2: IntArray,
+        stripInk: Array<IntArray>,
+        skewShift: Int,
         minRowInk: Int,
         colH: Int,
-        pageH: Int,
     ): ColumnRhythm {
         var colMaxPeak = 0
         for (v in smooth2) if (v > colMaxPeak) colMaxPeak = v
-        val fallbackFwhm = max(8, pageH / 120)
+        val fallbackFwhm = max(8, h / 120)
         if (colMaxPeak < minRowInk + 4) {
             return ColumnRhythm(refFwhm = fallbackFwhm, refPitch = 0, refPeak = colMaxPeak)
         }
 
         val strongThresh = max(minRowInk + 4, (colMaxPeak * 0.30f).roundToInt())
-        val maxBaseH = max(14, (pageH * 0.085f).toInt())
+        val maxBaseH = max(14, (h * 0.085f).toInt())
         val rawStrong = mutableListOf<CandidatePeak>()
         var idx = 0
         while (idx < colH) {
@@ -669,7 +811,7 @@ class ScannedTextBoxDetector : TextBoxDetector {
         }
 
         // Suppress secondary descender/ascender shoulders among strong candidates before measuring pitch.
-        val minQuickStep = max(11, pageH / 105)
+        val minQuickStep = max(11, h / 105)
         val sortedByPk = rawStrong.sortedByDescending { it.peak }
         val kept = mutableListOf<CandidatePeak>()
         for (cand in sortedByPk) {
@@ -682,49 +824,115 @@ class ScannedTextBoxDetector : TextBoxDetector {
                     val v1 = max(k.cy, cand.cy) - 1
                     var minV = Int.MAX_VALUE
                     for (y in v0..v1) if (smooth1[y] < minV) minV = smooth1[y]
-                    d < max(18, pageH / 55) && minV > (min(k.peak, cand.peak) * 0.66f).roundToInt()
+                    d < max(18, h / 55) && minV > (min(k.peak, cand.peak) * 0.66f).roundToInt()
                 }
             }
-            if (!clash) kept.add(cand)
+            if (!clash) {
+                val m = measureBandMetrics(
+                    binary = binary,
+                    w = w,
+                    h = h,
+                    colX0 = colX0,
+                    colW = colW,
+                    y0 = colY0 + cand.f0,
+                    y1 = colY0 + cand.f1,
+                    colY0 = colY0,
+                    rawRowInk = rawRowInk,
+                    stripInk = stripInk,
+                    skewShift = skewShift,
+                )
+                kept.add(cand.copy(maxStripPeak = m.maxStripPeak, meanRunLen = m.meanRunLen))
+            }
         }
-        kept.sortBy { it.cy }
 
-        val fwhms = kept.map { it.fwhm }.sorted()
+        // Anchor references on the 80th percentile so even when 2/3 of peaks are upper/lower
+        // tashkeel bands, the reference lands cleanly on genuine baseline rows.
+        val p80Idx = (kept.size * 4) / 5
+        val upperPeak = kept.map { it.peak }.sorted()[p80Idx.coerceIn(0, kept.lastIndex)]
+        val upperStripPeak = kept.map { it.maxStripPeak }.sorted()[p80Idx.coerceIn(0, kept.lastIndex)]
+        val upperRunLen = kept.map { it.meanRunLen }.sorted()[p80Idx.coerceIn(0, kept.lastIndex)]
+
+        val baselines = kept.filter { cand ->
+            !isDiacriticSignature(
+                maxStripPeak = cand.maxStripPeak,
+                meanRunLen = cand.meanRunLen,
+                refStripPeak = upperStripPeak,
+                refRunLen = upperRunLen,
+            ) && (
+                cand.peak >= (upperPeak * 0.68f).roundToInt() ||
+                    cand.maxStripPeak >= (upperStripPeak * 0.78f).roundToInt()
+                )
+        }.ifEmpty { kept }.sortedBy { it.cy }
+
+        val fwhms = baselines.map { it.fwhm }.sorted()
         val refFwhm = fwhms[fwhms.size / 2]
-        val peaks = kept.map { it.peak }.sorted()
+        val peaks = baselines.map { it.peak }.sorted()
         val refPeak = peaks[(peaks.size * 3) / 5]
+        val stripPeaks = baselines.map { it.maxStripPeak }.sorted()
+        val refStripPeak = stripPeaks[stripPeaks.size / 2]
+        val runLens = baselines.map { it.meanRunLen }.sorted()
+        val refRunLen = runLens[runLens.size / 2]
 
         val minPlausibleStep = max(11, (refFwhm * 1.35f).roundToInt())
-        val maxPlausibleStep = max(refFwhm * 6, pageH / 9)
+        val maxPlausibleStep = max(refFwhm * 6, h / 9)
         val steps = mutableListOf<Int>()
-        for (k in 1 until kept.size) {
-            val step = kept[k].cy - kept[k - 1].cy
+        for (k in 1 until baselines.size) {
+            val step = baselines[k].cy - baselines[k - 1].cy
             if (step in minPlausibleStep..maxPlausibleStep) steps.add(step)
         }
         steps.sort()
         val refPitch = if (steps.isNotEmpty()) steps[steps.size / 2] else 0
-        return ColumnRhythm(refFwhm = refFwhm, refPitch = refPitch, refPeak = refPeak)
+        return ColumnRhythm(
+            refFwhm = refFwhm,
+            refPitch = refPitch,
+            refPeak = refPeak,
+            refStripPeak = refStripPeak,
+            refRunLen = refRunLen,
+        )
     }
 
     /**
-     * Narrows a line's [coreY0..coreY1] onto its true ink-dense baseline so neighbor-line tips
-     * peeking into the top/bottom diacritic margins never produce phantom word boxes in empty areas.
+     * Narrows a line's [coreY0..coreY1] outward from its densest baseline row, stopping at the
+     * valley before upper/lower tashkeel so heavy diacritics neither inflate wordGapThreshold nor
+     * fill inter-word gaps inside coreColInk.
      */
     private fun computeCoreSpan(line: RowBand, rawRowInk: IntArray, colY0: Int): Pair<Int, Int> {
         var peak = 0
+        var yPeak = line.coreY0
         for (y in line.coreY0..line.coreY1) {
             val v = rawRowInk[y - colY0]
-            if (v > peak) peak = v
+            if (v > peak) {
+                peak = v
+                yPeak = y
+            }
         }
         if (peak <= 3) return line.coreY0 to line.coreY1
-        val coreThresh = max(2, (peak * 0.25f).roundToInt())
-        var c0 = line.coreY0
-        while (c0 < line.coreY1 && rawRowInk[c0 - colY0] < coreThresh) c0++
-        var c1 = line.coreY1
-        while (c1 > c0 && rawRowInk[c1 - colY0] < coreThresh) c1--
-        // Pad lightly so punctuation/periods resting on the baseline edge remain included.
-        val padded0 = max(line.y0, c0 - 1)
-        val padded1 = min(line.y1, c1 + 1)
+        val coreThresh = max(2, (peak * 0.42f).roundToInt())
+        val valleyThresh = (peak * 0.72f).roundToInt()
+        val climbStep = max(2, peak / 20)
+
+        var c0 = yPeak
+        var minSeen = peak
+        while (c0 > line.coreY0) {
+            val nextV = rawRowInk[c0 - 1 - colY0]
+            if (nextV < coreThresh) break
+            if (minSeen < valleyThresh && nextV > minSeen + climbStep) break
+            if (nextV < minSeen) minSeen = nextV
+            c0--
+        }
+
+        var c1 = yPeak
+        minSeen = peak
+        while (c1 < line.coreY1) {
+            val nextV = rawRowInk[c1 + 1 - colY0]
+            if (nextV < coreThresh) break
+            if (minSeen < valleyThresh && nextV > minSeen + climbStep) break
+            if (nextV < minSeen) minSeen = nextV
+            c1++
+        }
+
+        val padded0 = if (c0 > line.coreY0 && rawRowInk[c0 - 1 - colY0] <= rawRowInk[c0 - colY0]) c0 - 1 else c0
+        val padded1 = if (c1 < line.coreY1 && rawRowInk[c1 + 1 - colY0] <= rawRowInk[c1 - colY0]) c1 + 1 else c1
         return padded0 to padded1
     }
 
@@ -750,16 +958,20 @@ class ScannedTextBoxDetector : TextBoxDetector {
      * - Uses per-strip valley checks when localized superscripts or tall ligatures bridge multi-word lines.
      */
     private fun splitBridgedBand(
+        binary: ByteArray,
+        w: Int,
+        pageH: Int,
         band: RowBand,
+        colX0: Int,
         colY0: Int,
         colW: Int,
         rawRowInk: IntArray,
         smooth1: IntArray,
         smooth2: IntArray,
         stripInk: Array<IntArray>,
+        skewShift: Int,
         rhythm: ColumnRhythm,
         minRowInk: Int,
-        pageH: Int,
     ): List<RowBand> {
         val minSplitBandH = max(16, (rhythm.refFwhm * 1.85f).roundToInt())
         if (band.h < minSplitBandH) return listOf(band)
@@ -809,13 +1021,37 @@ class ScannedTextBoxDetector : TextBoxDetector {
             val fw = f1 - f0 + 1
             if (fw > maxBaseH) continue
 
-            val bodyThresh = max(minRowInk + 1, (pk * 0.25f).roundToInt())
+            val bodyThresh = max(minRowInk + 1, (pk * 0.44f).roundToInt())
             var b0 = f0
             while (b0 > localStart && smooth1[b0 - 1] >= bodyThresh && smooth2[b0 - 1] <= smooth2[b0] + 2) b0--
             var b1 = f1
             while (b1 < localEnd && smooth1[b1 + 1] >= bodyThresh && smooth2[b1 + 1] <= smooth2[b1] + 2) b1++
 
-            candidates.add(CandidatePeak(cy = cy, peak = pk, f0 = f0, f1 = f1, b0 = b0, b1 = b1))
+            val metrics = measureBandMetrics(
+                binary = binary,
+                w = w,
+                h = pageH,
+                colX0 = colX0,
+                colW = colW,
+                y0 = colY0 + f0,
+                y1 = colY0 + f1,
+                colY0 = colY0,
+                rawRowInk = rawRowInk,
+                stripInk = stripInk,
+                skewShift = skewShift,
+            )
+            candidates.add(
+                CandidatePeak(
+                    cy = cy,
+                    peak = pk,
+                    f0 = f0,
+                    f1 = f1,
+                    b0 = b0,
+                    b1 = b1,
+                    maxStripPeak = metrics.maxStripPeak,
+                    meanRunLen = metrics.meanRunLen,
+                ),
+            )
         }
         if (candidates.size < 2) return listOf(band)
 
@@ -828,9 +1064,9 @@ class ScannedTextBoxDetector : TextBoxDetector {
             val refNormalPk = if (rhythm.refPeak > 0) min(strongerPk, rhythm.refPeak) else strongerPk
             if (weakerPk < (refNormalPk * 0.44f).roundToInt()) {
                 val localRefPitch = if (rhythm.refPitch > 0) {
-                    min(rhythm.refPitch, (rhythm.refFwhm * 3.8f).roundToInt())
+                    rhythm.refPitch
                 } else {
-                    (max(upper.fwhm, lower.fwhm) * 2.4f).roundToInt()
+                    (max(upper.fwhm, lower.fwhm) * 3.2f).roundToInt()
                 }
                 minStep = max(minStep, (localRefPitch * 0.60f).roundToInt())
             }
@@ -931,6 +1167,36 @@ class ScannedTextBoxDetector : TextBoxDetector {
                 }
             }
 
+            // Guard topmost/bottommost lines and dense full-width tashkeel bands from being locked
+            // as independent text lines when they hug a stronger baseline with fragmented marks.
+            val effPitch = if (rhythm.refPitch > 0) {
+                rhythm.refPitch
+            } else {
+                (max(rhythm.refFwhm, cand.fwhm) * 3.2f).roundToInt()
+            }
+            val refStripPk = if (rhythm.refStripPeak > 0) {
+                rhythm.refStripPeak
+            } else {
+                max(prevA?.maxStripPeak ?: 0, nextA?.maxStripPeak ?: 0)
+            }
+            val refRun = if (rhythm.refRunLen > 0f) {
+                rhythm.refRunLen
+            } else {
+                max(prevA?.meanRunLen ?: 0f, nextA?.meanRunLen ?: 0f)
+            }
+            val nearPrev = prevA != null && cand.cy - prevA.cy < (effPitch * 0.62f).roundToInt()
+            val nearNext = nextA != null && nextA.cy - cand.cy < (effPitch * 0.62f).roundToInt()
+            if ((nearPrev || nearNext) &&
+                isDiacriticSignature(
+                    maxStripPeak = cand.maxStripPeak,
+                    meanRunLen = cand.meanRunLen,
+                    refStripPeak = refStripPk,
+                    refRunLen = refRun,
+                )
+            ) {
+                continue
+            }
+
             if (prevA != null && !hasRealValley(prevA, cand)) continue
             if (nextA != null && !hasRealValley(cand, nextA)) continue
             accepted.add(cand)
@@ -994,51 +1260,126 @@ class ScannedTextBoxDetector : TextBoxDetector {
      * line without ever gluing two full-height adjacent text lines separated by a narrow 1px gap.
      */
     private fun mergeDotsAndDiacritics(
+        binary: ByteArray,
+        w: Int,
+        pageH: Int,
+        colX0: Int,
+        colW: Int,
+        colY0: Int,
         rawBands: List<RowBand>,
         rawRowInk: IntArray,
-        colY0: Int,
-        pageH: Int,
+        stripInk: Array<IntArray>,
+        skewShift: Int,
         rhythm: ColumnRhythm,
     ): List<RowBand> {
         if (rawBands.size == 1) return rawBands
 
-        fun bandPeak(band: RowBand): Int {
-            var p = 0
+        val bandPeaks = IntArray(rawBands.size)
+        val bandMetrics = Array(rawBands.size) { i ->
+            val band = rawBands[i]
+            var peak = 0
             for (y in band.y0..band.y1) {
                 val v = rawRowInk[y - colY0]
-                if (v > p) p = v
+                if (v > peak) peak = v
             }
-            return p
+            bandPeaks[i] = peak
+            measureBandMetrics(
+                binary = binary,
+                w = w,
+                h = pageH,
+                colX0 = colX0,
+                colW = colW,
+                y0 = band.y0,
+                y1 = band.y1,
+                colY0 = colY0,
+                rawRowInk = rawRowInk,
+                stripInk = stripInk,
+                skewShift = skewShift,
+            )
         }
 
-        val bandPeaks = IntArray(rawBands.size) { bandPeak(rawBands[it]) }
         val minCoreFloor = max(6, pageH / 180)
         val maxTextLineH = max(minCoreFloor + 1, (pageH * 0.09f).toInt())
-        val heightCandidates = rawBands.filter { it.h in minCoreFloor..maxTextLineH }.map { it.h }.sorted()
-        val medianCoreH = if (heightCandidates.isNotEmpty()) heightCandidates[heightCandidates.size / 2] else {
-            min(maxTextLineH, max(rhythm.refFwhm * 2, rawBands.map { it.h }.sorted()[rawBands.size / 2]))
+        val eligible = rawBands.indices.filter { rawBands[it].h in minCoreFloor..maxTextLineH }
+
+        // Anchor height/peak/run-length references on the 80th percentile so fully vowelized pages
+        // (where upper + lower tashkeel outnumber baselines 2:1) never collapse medianCoreH.
+        val upperH: Int
+        val upperPeak: Int
+        val upperStripPeak: Int
+        val upperRunLen: Float
+        if (eligible.isNotEmpty()) {
+            val p80 = ((eligible.size * 4) / 5).coerceIn(0, eligible.lastIndex)
+            upperH = eligible.map { rawBands[it].h }.sorted()[p80]
+            upperPeak = eligible.map { bandPeaks[it] }.sorted()[p80]
+            upperStripPeak = eligible.map { bandMetrics[it].maxStripPeak }.sorted()[p80]
+            upperRunLen = eligible.map { bandMetrics[it].meanRunLen }.sorted()[p80]
+        } else {
+            upperH = min(maxTextLineH, max(rhythm.refFwhm * 2, rawBands.map { it.h }.sorted()[rawBands.size / 2]))
+            upperPeak = rhythm.refPeak
+            upperStripPeak = rhythm.refStripPeak
+            upperRunLen = rhythm.refRunLen
         }
-        val peakCandidates = rawBands.indices
-            .filter { rawBands[it].h in minCoreFloor..maxTextLineH }
-            .map { bandPeaks[it] }
-            .sorted()
-        val refCorePeak = if (peakCandidates.isNotEmpty()) peakCandidates[(peakCandidates.size * 2) / 3] else 0
 
-        val sliverMaxH = max(5, (medianCoreH * 0.42f).roundToInt())
-        val diacriticMaxPeak = (refCorePeak * 0.22f).roundToInt()
-        val mergeGap = min(max(12, pageH / 35), max(5, (medianCoreH * 0.55f).roundToInt()))
+        val baselineIndices = eligible.filter { i ->
+            val b = rawBands[i]
+            val m = bandMetrics[i]
+            b.h > max(5, (upperH * 0.42f).roundToInt()) &&
+                (upperPeak == 0 || bandPeaks[i] >= (upperPeak * 0.25f).roundToInt()) &&
+                !isDiacriticSignature(
+                    maxStripPeak = m.maxStripPeak,
+                    meanRunLen = m.meanRunLen,
+                    refStripPeak = upperStripPeak,
+                    refRunLen = upperRunLen,
+                )
+        }
+        val refCoreH = if (baselineIndices.isNotEmpty()) {
+            baselineIndices.map { rawBands[it].h }.sorted()[baselineIndices.size / 2]
+        } else {
+            upperH
+        }
+        val refCorePeak = if (baselineIndices.isNotEmpty()) {
+            val sortedP = baselineIndices.map { bandPeaks[it] }.sorted()
+            sortedP[(sortedP.size * 2) / 3]
+        } else {
+            upperPeak
+        }
+        val refStripPeak = if (baselineIndices.isNotEmpty()) {
+            baselineIndices.map { bandMetrics[it].maxStripPeak }.sorted()[baselineIndices.size / 2]
+        } else {
+            upperStripPeak
+        }
+        val refRunLen = if (baselineIndices.isNotEmpty()) {
+            baselineIndices.map { bandMetrics[it].meanRunLen }.sorted()[baselineIndices.size / 2]
+        } else {
+            upperRunLen
+        }
 
-        // A band is treated as diacritics/dots if it is thin vertically OR has very sparse peak ink
-        // compared to real baselines (e.g. stacked shadda + fatha / detached superscript marker).
+        val sliverMaxH = max(5, (refCoreH * 0.42f).roundToInt())
+        val diacriticMaxPeak = (refCorePeak * 0.25f).roundToInt()
+        val mergeGap = min(max(16, pageH / 28), max(8, (refCoreH * 0.78f).roundToInt()))
+
+        // A band is treated as diacritics/dots if it is thin, sparse, or exhibits fragmented
+        // full-width tashkeel metrics relative to the column's baseline cluster.
         val isCore = BooleanArray(rawBands.size) { i ->
             val b = rawBands[i]
-            b.locked || (b.h > sliverMaxH && (refCorePeak == 0 || bandPeaks[i] >= diacriticMaxPeak))
+            val m = bandMetrics[i]
+            b.locked || (
+                b.h > sliverMaxH &&
+                    (refCorePeak == 0 || bandPeaks[i] >= diacriticMaxPeak) &&
+                    !isDiacriticSignature(
+                        maxStripPeak = m.maxStripPeak,
+                        meanRunLen = m.meanRunLen,
+                        refStripPeak = refStripPeak,
+                        refRunLen = refRunLen,
+                    )
+                )
         }
         if (isCore.none { it }) return rawBands
 
         val coreOrig = mutableListOf<RowBand>()
         val coreMerged = mutableListOf<RowBand>()
-        val maxBrokenSingleLineH = (medianCoreH * 1.12f).roundToInt()
+        val maxBrokenSingleLineH = (refCoreH * 1.12f).roundToInt()
         rawBands.forEachIndexed { idx, band ->
             if (!isCore[idx]) return@forEachIndexed
             val last = coreMerged.lastOrNull()
@@ -1196,9 +1537,6 @@ class ScannedTextBoxDetector : TextBoxDetector {
     ): List<Pair<Int, Int>> {
         val lineH = y1 - y0 + 1
         val coreH = (coreY1 - coreY0 + 1).coerceAtLeast(1)
-        // Cap effective height so heavy tashkeel above/below a line does not inflate wordGapThreshold
-        // and accidentally glue adjacent words together.
-        val effWordH = min(lineH, max(coreH, (coreH * 1.85f).roundToInt()))
         val lineW = x1 - x0 + 1
         val fullColInk = IntArray(lineW)
         val coreColInk = IntArray(lineW)
@@ -1245,8 +1583,9 @@ class ScannedTextBoxDetector : TextBoxDetector {
         }
         if (rawSegs.isEmpty()) return emptyList()
 
-        // Bridge intra-word Arabic gaps (non-connecting letters like ا/د/ر/و) while splitting word spaces.
-        val wordGapThreshold = (effWordH * 0.21f).roundToInt().coerceAtLeast(3)
+        // Bridge intra-word Arabic gaps (non-connecting letters like ا/د/ر/و) while splitting word spaces,
+        // scaling strictly off baseline coreH so absorbed tashkeel never glues the whole line into one word.
+        val wordGapThreshold = (coreH * 0.25f).roundToInt().coerceAtLeast(3)
         val merged = mutableListOf<Pair<Int, Int>>()
         var curStart = rawSegs[0].first
         var curEnd = rawSegs[0].second
