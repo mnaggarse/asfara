@@ -5,12 +5,20 @@ package com.mnaggarse.asfara.feature.library
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -42,6 +50,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -52,7 +61,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExpandedFullScreenSearchBar
@@ -61,17 +69,21 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingToolbarDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.SegmentedListItem
@@ -83,13 +95,22 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.TopAppBarScrollBehavior
+import androidx.compose.material3.TriStateCheckbox
+import androidx.compose.material3.animateFloatingActionButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberSearchBarState
+import androidx.compose.material3.rememberTooltipState
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -104,14 +125,21 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextAlign
@@ -156,9 +184,17 @@ fun LibraryScreen(
     var optionsMenuExpanded by remember { mutableStateOf(false) }
     var showCollectionsSheet by rememberSaveable { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<Book?>(null) }
-    var removeTarget by remember { mutableStateOf<Book?>(null) }
+    var showRemoveSelectedDialog by rememberSaveable { mutableStateOf(false) }
     var deleteCollectionTarget by remember { mutableStateOf<BookCollection?>(null) }
-    var collectionTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showManageBooksCollectionsSheet by rememberSaveable { mutableStateOf(false) }
+    var lastSelectedCount by remember { mutableIntStateOf(0) }
+    if (state.selectedBookIds.isNotEmpty()) {
+        lastSelectedCount = state.selectedBookIds.size
+    }
+
+    BackHandler(enabled = state.isSelectionMode) {
+        viewModel.clearSelection()
+    }
 
     val pickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
@@ -223,134 +259,157 @@ fun LibraryScreen(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = stringResource(R.string.lib_title),
-                        style = MaterialTheme.typography.headlineMediumEmphasized,
-                    )
+            val motion = MaterialTheme.motionScheme
+            AnimatedContent(
+                targetState = state.isSelectionMode,
+                transitionSpec = {
+                    fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.defaultEffectsSpec())
                 },
-                actions = {
-                    if (state.allBooks.isNotEmpty()) {
-                        FilledTonalIconButton(
-                            onClick = { scope.launch { searchBarState.animateToExpanded() } },
-                            shapes = IconButtonDefaults.shapes(),
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            ),
-                        ) {
-                            Icon(AsfaraIcons.Search, contentDescription = stringResource(R.string.lib_search))
-                        }
-                        Spacer(Modifier.width(4.dp))
-                        val collectionActive = state.activeCollectionId != null
-                        FilledTonalIconButton(
-                            onClick = { showCollectionsSheet = true },
-                            shapes = IconButtonDefaults.shapes(),
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = if (collectionActive) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainer
-                                },
-                                contentColor = if (collectionActive) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                            ),
-                        ) {
-                            Icon(
-                                imageVector = AsfaraIcons.Folder,
-                                contentDescription = stringResource(R.string.lib_manage_collections),
+                label = "libraryTopBar",
+            ) { inSelectionMode ->
+                if (inSelectionMode) {
+                    SelectionTopAppBar(
+                        selectedCount = if (state.selectedBookIds.isNotEmpty()) state.selectedBookIds.size else lastSelectedCount,
+                        allSelected = state.allVisibleSelected,
+                        onClearSelection = viewModel::clearSelection,
+                        onToggleSelectAll = viewModel::toggleSelectAll,
+                        scrollBehavior = scrollBehavior,
+                    )
+                } else {
+                    TopAppBar(
+                        title = {
+                            Text(
+                                text = stringResource(R.string.lib_title),
+                                style = MaterialTheme.typography.headlineMediumEmphasized,
                             )
-                        }
-                        Spacer(Modifier.width(4.dp))
-                        val isGrid = state.viewMode == ViewMode.GRID
-                        Box {
+                        },
+                        actions = {
+                            if (state.allBooks.isNotEmpty()) {
+                                FilledTonalIconButton(
+                                    onClick = { scope.launch { searchBarState.animateToExpanded() } },
+                                    shapes = IconButtonDefaults.shapes(),
+                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    ),
+                                ) {
+                                    Icon(AsfaraIcons.Search, contentDescription = stringResource(R.string.lib_search))
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                val collectionActive = state.activeCollectionId != null
+                                FilledTonalIconButton(
+                                    onClick = { showCollectionsSheet = true },
+                                    shapes = IconButtonDefaults.shapes(),
+                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                        containerColor = if (collectionActive) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainer
+                                        },
+                                        contentColor = if (collectionActive) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                    ),
+                                ) {
+                                    Icon(
+                                        imageVector = AsfaraIcons.Folder,
+                                        contentDescription = stringResource(R.string.lib_manage_collections),
+                                    )
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                val isGrid = state.viewMode == ViewMode.GRID
+                                Box {
+                                    FilledTonalIconButton(
+                                        onClick = { optionsMenuExpanded = true },
+                                        shapes = IconButtonDefaults.shapes(),
+                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                            contentColor = MaterialTheme.colorScheme.onSurface,
+                                        ),
+                                    ) {
+                                        Icon(
+                                            imageVector = AsfaraIcons.Tune,
+                                            contentDescription = stringResource(R.string.lib_view_and_filter),
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = optionsMenuExpanded,
+                                        onDismissRequest = { optionsMenuExpanded = false },
+                                    ) {
+                                        MenuSectionLabel(stringResource(R.string.lib_menu_view))
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.lib_view_grid)) },
+                                            leadingIcon = { Icon(AsfaraIcons.GridView, contentDescription = null) },
+                                            trailingIcon = if (isGrid) {
+                                                { Icon(AsfaraIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                                            } else null,
+                                            onClick = {
+                                                viewModel.setViewMode(ViewMode.GRID)
+                                                optionsMenuExpanded = false
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.lib_view_list)) },
+                                            leadingIcon = { Icon(AsfaraIcons.ListView, contentDescription = null) },
+                                            trailingIcon = if (!isGrid) {
+                                                { Icon(AsfaraIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                                            } else null,
+                                            onClick = {
+                                                viewModel.setViewMode(ViewMode.LIST)
+                                                optionsMenuExpanded = false
+                                            },
+                                        )
+                                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                        MenuSectionLabel(stringResource(R.string.lib_sort))
+                                        SortOption.entries.forEach { option ->
+                                            val labelRes = when (option) {
+                                                SortOption.RECENT -> R.string.lib_sort_recent
+                                                SortOption.TITLE -> R.string.lib_sort_title
+                                                SortOption.PROGRESS -> R.string.lib_sort_progress
+                                                SortOption.DATE_ADDED -> R.string.lib_sort_added
+                                            }
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(labelRes)) },
+                                                leadingIcon = { Icon(AsfaraIcons.Sort, contentDescription = null) },
+                                                trailingIcon = if (state.sortOption == option) {
+                                                    { Icon(AsfaraIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                                                } else null,
+                                                onClick = {
+                                                    viewModel.setSortOption(option)
+                                                    optionsMenuExpanded = false
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.width(4.dp))
+                            }
                             FilledTonalIconButton(
-                                onClick = { optionsMenuExpanded = true },
+                                onClick = onOpenSettings,
                                 shapes = IconButtonDefaults.shapes(),
                                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                                     containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
                                 ),
                             ) {
-                                Icon(
-                                    imageVector = AsfaraIcons.Tune,
-                                    contentDescription = stringResource(R.string.lib_view_and_filter),
-                                )
+                                Icon(AsfaraIcons.Settings, contentDescription = stringResource(R.string.lib_settings))
                             }
-                            DropdownMenu(
-                                expanded = optionsMenuExpanded,
-                                onDismissRequest = { optionsMenuExpanded = false },
-                            ) {
-                                MenuSectionLabel(stringResource(R.string.lib_menu_view))
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.lib_view_grid)) },
-                                    leadingIcon = { Icon(AsfaraIcons.GridView, contentDescription = null) },
-                                    trailingIcon = if (isGrid) {
-                                        { Icon(AsfaraIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
-                                    } else null,
-                                    onClick = {
-                                        viewModel.setViewMode(ViewMode.GRID)
-                                        optionsMenuExpanded = false
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.lib_view_list)) },
-                                    leadingIcon = { Icon(AsfaraIcons.ListView, contentDescription = null) },
-                                    trailingIcon = if (!isGrid) {
-                                        { Icon(AsfaraIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
-                                    } else null,
-                                    onClick = {
-                                        viewModel.setViewMode(ViewMode.LIST)
-                                        optionsMenuExpanded = false
-                                    },
-                                )
-                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                                MenuSectionLabel(stringResource(R.string.lib_sort))
-                                SortOption.entries.forEach { option ->
-                                    val labelRes = when (option) {
-                                        SortOption.RECENT -> R.string.lib_sort_recent
-                                        SortOption.TITLE -> R.string.lib_sort_title
-                                        SortOption.PROGRESS -> R.string.lib_sort_progress
-                                        SortOption.DATE_ADDED -> R.string.lib_sort_added
-                                    }
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(labelRes)) },
-                                        leadingIcon = { Icon(AsfaraIcons.Sort, contentDescription = null) },
-                                        trailingIcon = if (state.sortOption == option) {
-                                            { Icon(AsfaraIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
-                                        } else null,
-                                        onClick = {
-                                            viewModel.setSortOption(option)
-                                            optionsMenuExpanded = false
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(Modifier.width(4.dp))
-                    }
-                    FilledTonalIconButton(
-                        onClick = onOpenSettings,
-                        shapes = IconButtonDefaults.shapes(),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        ),
-                    ) {
-                        Icon(AsfaraIcons.Settings, contentDescription = stringResource(R.string.lib_settings))
-                    }
-                    Spacer(Modifier.width(6.dp))
-                },
-                scrollBehavior = scrollBehavior,
-            )
+                            Spacer(Modifier.width(6.dp))
+                        },
+                        scrollBehavior = scrollBehavior,
+                    )
+                }
+            }
         },
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { pickerLauncher.launch(arrayOf("application/pdf")) },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.animateFloatingActionButton(
+                    visible = !state.isSelectionMode,
+                    alignment = Alignment.BottomEnd,
+                ),
             ) {
                 Icon(AsfaraIcons.Add, contentDescription = stringResource(R.string.lib_add_book))
             }
@@ -415,6 +474,7 @@ fun LibraryScreen(
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     LibraryHeaderSection(
                                         state = state,
+                                        interactive = !state.isSelectionMode,
                                         onHeroClick = { state.heroBook?.let { onOpenBook(it.id) } },
                                         onCollectionSelect = onOpenCollection,
                                         onDeleteCollection = { col -> deleteCollectionTarget = col },
@@ -432,12 +492,19 @@ fun LibraryScreen(
                                     }
                                 } else {
                                     items(state.visibleBooks, key = { it.id }) { book ->
+                                        val isSelected = book.id in state.selectedBookIds
                                         BookGridCard(
                                             book = book,
-                                            onClick = { onOpenBook(book.id) },
-                                            onRename = { renameTarget = book },
-                                            onManageCollections = { collectionTargetId = book.id },
-                                            onRemove = { removeTarget = book },
+                                            selectionMode = state.isSelectionMode,
+                                            selected = isSelected,
+                                            onClick = {
+                                                if (state.isSelectionMode) {
+                                                    viewModel.toggleBookSelection(book.id)
+                                                } else {
+                                                    onOpenBook(book.id)
+                                                }
+                                            },
+                                            onLongClick = { viewModel.toggleBookSelection(book.id) },
                                             modifier = Modifier.animateItem(
                                                 placementSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
                                             ),
@@ -454,6 +521,7 @@ fun LibraryScreen(
                                 item {
                                     LibraryHeaderSection(
                                         state = state,
+                                        interactive = !state.isSelectionMode,
                                         onHeroClick = { state.heroBook?.let { onOpenBook(it.id) } },
                                         onCollectionSelect = onOpenCollection,
                                         onDeleteCollection = { col -> deleteCollectionTarget = col },
@@ -469,12 +537,19 @@ fun LibraryScreen(
                                     item { NoResultsRow() }
                                 } else {
                                     items(state.visibleBooks, key = { it.id }) { book ->
+                                        val isSelected = book.id in state.selectedBookIds
                                         BookListCard(
                                             book = book,
-                                            onClick = { onOpenBook(book.id) },
-                                            onRename = { renameTarget = book },
-                                            onManageCollections = { collectionTargetId = book.id },
-                                            onRemove = { removeTarget = book },
+                                            selectionMode = state.isSelectionMode,
+                                            selected = isSelected,
+                                            onClick = {
+                                                if (state.isSelectionMode) {
+                                                    viewModel.toggleBookSelection(book.id)
+                                                } else {
+                                                    onOpenBook(book.id)
+                                                }
+                                            },
+                                            onLongClick = { viewModel.toggleBookSelection(book.id) },
                                             modifier = Modifier.animateItem(
                                                 placementSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
                                             ),
@@ -490,6 +565,23 @@ fun LibraryScreen(
             if (state.allBooks.isEmpty() && state.isImporting) {
                 AsfaraLoadingOverlay(message = stringResource(R.string.lib_importing, state.importingCount))
             }
+
+            SelectionFloatingToolbar(
+                visible = state.isSelectionMode,
+                selectedCount = if (state.selectedBookIds.isNotEmpty()) state.selectedBookIds.size else lastSelectedCount,
+                onManageCollections = {
+                    if (state.selectedBooks.isNotEmpty()) showManageBooksCollectionsSheet = true
+                },
+                onRename = {
+                    state.selectedBooks.singleOrNull()?.let { renameTarget = it }
+                },
+                onRemove = {
+                    if (state.selectedBookIds.isNotEmpty()) showRemoveSelectedDialog = true
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = FloatingToolbarDefaults.ScreenOffset),
+            )
         }
     }
 
@@ -589,28 +681,21 @@ fun LibraryScreen(
         )
     }
 
-    removeTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { removeTarget = null },
-            title = { Text(stringResource(R.string.lib_remove_confirm_title)) },
-            text = { Text(stringResource(R.string.lib_remove_confirm_body)) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.removeBook(target.id)
-                        removeTarget = null
-                    },
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    Text(stringResource(R.string.lib_remove))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { removeTarget = null }) {
-                    Text(stringResource(R.string.lib_cancel))
-                }
-            },
-        )
+    if (showRemoveSelectedDialog) {
+        val count = state.selectedBookIds.size
+        if (count > 0) {
+            RemoveBooksConfirmDialog(
+                count = count,
+                onDismiss = { showRemoveSelectedDialog = false },
+                onConfirm = {
+                    val ids = state.selectedBookIds
+                    showRemoveSelectedDialog = false
+                    viewModel.removeBooks(ids)
+                },
+            )
+        } else {
+            showRemoveSelectedDialog = false
+        }
     }
 
     deleteCollectionTarget?.let { target ->
@@ -658,21 +743,23 @@ fun LibraryScreen(
         )
     }
 
-    collectionTargetId?.let { targetId ->
-        val liveBook = state.allBooks.firstOrNull { it.id == targetId }
-        if (liveBook != null) {
-            ManageBookCollectionsSheet(
-                book = liveBook,
+    if (showManageBooksCollectionsSheet) {
+        val liveBooks = state.selectedBooks
+        if (liveBooks.isNotEmpty()) {
+            ManageBooksCollectionsSheet(
+                books = liveBooks,
                 collections = state.collections,
-                onToggle = { colId, included -> viewModel.setBookInCollection(liveBook.id, colId, included) },
+                onToggle = { colId, included ->
+                    viewModel.setBooksInCollection(liveBooks.map { it.id }, colId, included)
+                },
                 onCreateCollection = viewModel::createCollection,
                 onDeleteCollection = { id ->
                     deleteCollectionTarget = state.collections.firstOrNull { it.id == id }
                 },
-                onDismiss = { collectionTargetId = null },
+                onDismiss = { showManageBooksCollectionsSheet = false },
             )
         } else {
-            collectionTargetId = null
+            showManageBooksCollectionsSheet = false
         }
     }
 }
@@ -680,12 +767,18 @@ fun LibraryScreen(
 @Composable
 private fun LibraryHeaderSection(
     state: LibraryUiState,
+    interactive: Boolean,
     onHeroClick: () -> Unit,
     onCollectionSelect: (Long) -> Unit,
     onDeleteCollection: (BookCollection) -> Unit,
     onFilterSelect: (BookFilter) -> Unit,
     onClearActiveChip: () -> Unit,
 ) {
+    val headerAlpha by animateFloatAsState(
+        targetValue = if (interactive) 1f else 0.42f,
+        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+        label = "headerAlpha",
+    )
     val statusFilters = remember {
         listOf(BookFilter.ALL, BookFilter.READING, BookFilter.FINISHED, BookFilter.UNREAD)
     }
@@ -698,128 +791,149 @@ private fun LibraryHeaderSection(
         else -> null
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(28.dp)) {
-        state.heroBook?.let { hero ->
-            ContinueReadingHeroCard(
-                book = hero,
-                onClick = onHeroClick,
-            )
-        }
-
-        // Collections folders section (shown above Categories once at least one collection exists)
-        if (state.collections.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = stringResource(R.string.lib_collections_header),
-                    style = MaterialTheme.typography.titleLargeEmphasized,
-                    color = MaterialTheme.colorScheme.onSurface,
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { alpha = headerAlpha }
+                .then(if (!interactive) Modifier.clearAndSetSemantics {} else Modifier),
+            verticalArrangement = Arrangement.spacedBy(28.dp),
+        ) {
+            state.heroBook?.let { hero ->
+                ContinueReadingHeroCard(
+                    book = hero,
+                    onClick = onHeroClick,
                 )
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    state.collections.chunked(3).forEach { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            rowItems.forEach { collection ->
-                                CollectionFolderCard(
-                                    collection = collection,
-                                    onClick = { onCollectionSelect(collection.id) },
-                                    onLongClick = { onDeleteCollection(collection) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            repeat(3 - rowItems.size) {
-                                Spacer(Modifier.weight(1f))
+            }
+
+            // Collections folders section (shown above Categories once at least one collection exists)
+            if (state.collections.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = stringResource(R.string.lib_collections_header),
+                        style = MaterialTheme.typography.titleLargeEmphasized,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        state.collections.chunked(3).forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                rowItems.forEach { collection ->
+                                    CollectionFolderCard(
+                                        collection = collection,
+                                        onClick = { onCollectionSelect(collection.id) },
+                                        onLongClick = { onDeleteCollection(collection) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                repeat(3 - rowItems.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
                             }
                         }
                     }
                 }
             }
-        }
 
-        // Categories header + connected expressive ButtonGroup
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(
-                text = stringResource(R.string.lib_categories_header),
-                style = MaterialTheme.typography.titleLargeEmphasized,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            // Categories header + connected expressive ButtonGroup
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = stringResource(R.string.lib_categories_header),
+                    style = MaterialTheme.typography.titleLargeEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                statusFilters.forEachIndexed { index, filter ->
-                    val labelRes = when (filter) {
-                        BookFilter.ALL -> R.string.lib_filter_all
-                        BookFilter.READING -> R.string.lib_filter_reading
-                        BookFilter.FINISHED -> R.string.lib_filter_finished
-                        BookFilter.UNREAD -> R.string.lib_filter_unread
-                    }
-                    ToggleButton(
-                        checked = state.activeCollectionId == null && state.activeFilter == filter,
-                        onCheckedChange = { onFilterSelect(filter) },
-                        colors = ToggleButtonDefaults.colors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            checkedContainerColor = MaterialTheme.colorScheme.primary,
-                            checkedContentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                        shapes = when (index) {
-                            0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                            statusFilters.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                            else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                        },
-                        modifier = Modifier.semantics { role = Role.RadioButton },
-                    ) {
-                        Text(
-                            text = stringResource(labelRes),
-                            style = MaterialTheme.typography.labelLargeEmphasized,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-            }
-
-            if (activeBannerLabel != null) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    onClick = onClearActiveChip,
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    statusFilters.forEachIndexed { index, filter ->
+                        val labelRes = when (filter) {
+                            BookFilter.ALL -> R.string.lib_filter_all
+                            BookFilter.READING -> R.string.lib_filter_reading
+                            BookFilter.FINISHED -> R.string.lib_filter_finished
+                            BookFilter.UNREAD -> R.string.lib_filter_unread
+                        }
+                        ToggleButton(
+                            checked = state.activeCollectionId == null && state.activeFilter == filter,
+                            onCheckedChange = { onFilterSelect(filter) },
+                            colors = ToggleButtonDefaults.colors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                checkedContainerColor = MaterialTheme.colorScheme.primary,
+                                checkedContentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                            shapes = when (index) {
+                                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                statusFilters.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                            },
+                            modifier = Modifier.semantics { role = Role.RadioButton },
+                        ) {
+                            Text(
+                                text = stringResource(labelRes),
+                                style = MaterialTheme.typography.labelLargeEmphasized,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+
+                if (activeBannerLabel != null) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        onClick = onClearActiveChip,
                     ) {
-                        Icon(
-                            imageVector = if (state.searchQuery.isNotBlank()) AsfaraIcons.Search else AsfaraIcons.Folder,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = activeBannerLabel,
-                            style = MaterialTheme.typography.labelMediumEmphasized,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Icon(
-                            imageVector = AsfaraIcons.Close,
-                            contentDescription = stringResource(R.string.lib_clear_filter),
-                            modifier = Modifier.size(16.dp),
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (state.searchQuery.isNotBlank()) AsfaraIcons.Search else AsfaraIcons.Folder,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = activeBannerLabel,
+                                style = MaterialTheme.typography.labelMediumEmphasized,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Icon(
+                                imageVector = AsfaraIcons.Close,
+                                contentDescription = stringResource(R.string.lib_clear_filter),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                 }
             }
+        }
+        if (!interactive) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent().changes.forEach { it.consume() }
+                            }
+                        }
+                    },
+            )
         }
     }
 }
@@ -1076,32 +1190,309 @@ private fun ContinueReadingHeroCard(
 }
 
 @Composable
-internal fun BookGridCard(
-    book: Book,
-    onClick: () -> Unit,
-    onRename: () -> Unit,
+internal fun SelectionTopAppBar(
+    selectedCount: Int,
+    allSelected: Boolean,
+    onClearSelection: () -> Unit,
+    onToggleSelectAll: () -> Unit,
+    scrollBehavior: TopAppBarScrollBehavior? = null,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    val selectAllBg by animateColorAsState(
+        targetValue = if (allSelected) colorScheme.primary else colorScheme.surfaceContainerHighest,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "selectAllBg",
+    )
+    val selectAllFg by animateColorAsState(
+        targetValue = if (allSelected) colorScheme.onPrimary else colorScheme.onSurface,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "selectAllFg",
+    )
+    val selectAllLabel = stringResource(if (allSelected) R.string.lib_deselect_all else R.string.lib_select_all)
+    val selectAllState = stringResource(if (allSelected) R.string.lib_selected_all_state else R.string.lib_selected_partial_state)
+
+    TopAppBar(
+        title = {
+            Text(
+                text = pluralStringResource(R.plurals.lib_selection_count, selectedCount, selectedCount),
+                style = MaterialTheme.typography.titleLargeEmphasized,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        navigationIcon = {
+            IconButton(
+                onClick = onClearSelection,
+                shapes = IconButtonDefaults.shapes(),
+            ) {
+                Icon(
+                    imageVector = AsfaraIcons.Close,
+                    contentDescription = stringResource(R.string.lib_exit_selection),
+                )
+            }
+        },
+        actions = {
+            TooltipBox(
+                positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Below),
+                tooltip = { PlainTooltip { Text(selectAllLabel) } },
+                state = rememberTooltipState(),
+            ) {
+                FilledTonalIconButton(
+                    onClick = onToggleSelectAll,
+                    shapes = IconButtonDefaults.shapes(),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = selectAllBg,
+                        contentColor = selectAllFg,
+                    ),
+                    modifier = Modifier.semantics {
+                        stateDescription = selectAllState
+                    },
+                ) {
+                    Icon(
+                        imageVector = AsfaraIcons.SelectAll,
+                        contentDescription = selectAllLabel,
+                    )
+                }
+            }
+            Spacer(Modifier.width(6.dp))
+        },
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = colorScheme.surfaceContainer,
+            scrolledContainerColor = colorScheme.surfaceContainerHigh,
+            navigationIconContentColor = colorScheme.onSurface,
+            titleContentColor = colorScheme.onSurface,
+            actionIconContentColor = colorScheme.onSurface,
+        ),
+        scrollBehavior = scrollBehavior,
+    )
+}
+
+@Composable
+internal fun SelectionFloatingToolbar(
+    visible: Boolean,
+    selectedCount: Int,
     onManageCollections: () -> Unit,
+    onRename: () -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var menuOpen by remember { mutableStateOf(false) }
+    val motion = MaterialTheme.motionScheme
+    val colorScheme = MaterialTheme.colorScheme
+    val canRename = selectedCount == 1
+    val collectionsLabel = stringResource(R.string.lib_manage_collections)
+    val renameLabel = stringResource(R.string.lib_rename)
+    val removeLabel = stringResource(R.string.lib_remove_from_library)
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(motion.defaultEffectsSpec()) +
+            slideInVertically(motion.defaultSpatialSpec()) { it / 2 } +
+            scaleIn(motion.defaultSpatialSpec(), initialScale = 0.92f),
+        exit = fadeOut(motion.fastEffectsSpec()) +
+            slideOutVertically(motion.fastSpatialSpec()) { it / 2 } +
+            scaleOut(motion.fastSpatialSpec(), targetScale = 0.92f),
+        modifier = modifier,
+    ) {
+        HorizontalFloatingToolbar(
+            expanded = true,
+            colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
+                toolbarContainerColor = colorScheme.surfaceContainerHigh,
+                toolbarContentColor = colorScheme.onSurface,
+            ),
+            floatingActionButton = {
+                TooltipBox(
+                    positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+                    tooltip = { PlainTooltip { Text(collectionsLabel) } },
+                    state = rememberTooltipState(),
+                ) {
+                    FloatingToolbarDefaults.VibrantFloatingActionButton(
+                        onClick = onManageCollections,
+                        containerColor = colorScheme.primary,
+                        contentColor = colorScheme.onPrimary,
+                    ) {
+                        Icon(
+                            imageVector = AsfaraIcons.Folder,
+                            contentDescription = collectionsLabel,
+                        )
+                    }
+                }
+            },
+        ) {
+            TooltipBox(
+                positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+                tooltip = { PlainTooltip { Text(renameLabel) } },
+                state = rememberTooltipState(),
+            ) {
+                IconButton(
+                    onClick = onRename,
+                    enabled = canRename,
+                    shapes = IconButtonDefaults.shapes(),
+                ) {
+                    Icon(
+                        imageVector = AsfaraIcons.FreeText,
+                        contentDescription = renameLabel,
+                    )
+                }
+            }
+            TooltipBox(
+                positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+                tooltip = { PlainTooltip { Text(removeLabel) } },
+                state = rememberTooltipState(),
+            ) {
+                IconButton(
+                    onClick = onRemove,
+                    shapes = IconButtonDefaults.shapes(),
+                    colors = IconButtonDefaults.iconButtonColors(
+                        contentColor = colorScheme.error,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = AsfaraIcons.Delete,
+                        contentDescription = removeLabel,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionCheckBadge(
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val motion = MaterialTheme.motionScheme
+    val colorScheme = MaterialTheme.colorScheme
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1f else 0.88f,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "badgeScale",
+    )
+    val badgeShape = MaterialShapes.Cookie9Sided.toShape()
+
+    Box(
+        modifier = modifier
+            .size(28.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (selected) {
+            Surface(
+                shape = badgeShape,
+                color = colorScheme.primary,
+                contentColor = colorScheme.onPrimary,
+                shadowElevation = 2.dp,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = AsfaraIcons.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        } else {
+            Surface(
+                shape = CircleShape,
+                color = colorScheme.surface.copy(alpha = 0.82f),
+                border = BorderStroke(2.dp, colorScheme.outline),
+                modifier = Modifier.size(24.dp),
+            ) {}
+        }
+    }
+}
+
+@Composable
+internal fun BookGridCard(
+    book: Book,
+    selectionMode: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = LocalHapticFeedback.current
+    val motion = MaterialTheme.motionScheme
+    val colorScheme = MaterialTheme.colorScheme
     val pct = (book.progress * 100).roundToInt()
 
-    val cardShape = MaterialTheme.shapes.large
-    Box(modifier = modifier.fillMaxWidth()) {
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 0.95f else 1f,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "gridBookScale",
+    )
+    val cornerRadius by animateDpAsState(
+        targetValue = if (selected) 26.dp else 18.dp,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "gridBookCorner",
+    )
+    val borderWidth by animateDpAsState(
+        targetValue = if (selected) 2.5.dp else 1.dp,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "gridBookBorderWidth",
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) colorScheme.primaryContainer else colorScheme.surfaceContainerLow,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "gridBookBg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) colorScheme.primary else colorScheme.outlineVariant.copy(alpha = 0.45f),
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "gridBookBorder",
+    )
+    val titleColor by animateColorAsState(
+        targetValue = if (selected) colorScheme.onPrimaryContainer else colorScheme.onSurface,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "gridBookTitle",
+    )
+    val subtitleColor by animateColorAsState(
+        targetValue = if (selected) colorScheme.onPrimaryContainer.copy(alpha = 0.78f) else colorScheme.onSurfaceVariant,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "gridBookSubtitle",
+    )
+
+    val cardShape = RoundedCornerShape(cornerRadius)
+    val coverCorner = (cornerRadius - 7.dp).coerceAtLeast(8.dp)
+    val selectLabel = stringResource(R.string.lib_select)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
+    ) {
         Surface(
             shape = cardShape,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-            ),
+            color = containerColor,
+            border = BorderStroke(width = borderWidth, color = borderColor),
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(cardShape)
                 .combinedClickable(
                     onClick = onClick,
-                    onLongClick = { menuOpen = true },
+                    onLongClickLabel = if (!selectionMode) selectLabel else null,
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongClick()
+                    },
+                )
+                .then(
+                    if (selectionMode) {
+                        Modifier.semantics {
+                            role = Role.Checkbox
+                            toggleableState = ToggleableState(selected)
+                        }
+                    } else {
+                        Modifier
+                    },
                 ),
         ) {
             Column(
@@ -1112,20 +1503,32 @@ internal fun BookGridCard(
                     bottom = 14.dp,
                 ),
             ) {
-                BookCoverThumbnail(
-                    coverPath = book.coverPath,
-                    title = book.title,
-                    placeholderLabel = book.title,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(0.74f)
-                        .clip(RoundedCornerShape(10.dp)),
-                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    BookCoverThumbnail(
+                        coverPath = book.coverPath,
+                        title = book.title,
+                        placeholderLabel = book.title,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(0.74f)
+                            .clip(RoundedCornerShape(coverCorner)),
+                    )
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = selectionMode,
+                        enter = fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.6f),
+                        exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.6f),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp),
+                    ) {
+                        SelectionCheckBadge(selected = selected)
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = book.title,
                     style = MaterialTheme.typography.titleSmallEmphasized,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1142,7 +1545,7 @@ internal fun BookGridCard(
                             stringResource(R.string.lib_page_number, book.displayPageNumber)
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = subtitleColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -1150,7 +1553,7 @@ internal fun BookGridCard(
                     Text(
                         text = stringResource(R.string.lib_progress_pct, pct),
                         style = MaterialTheme.typography.labelSmallEmphasized,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = titleColor,
                         maxLines = 1,
                         softWrap = false,
                     )
@@ -1162,51 +1565,103 @@ internal fun BookGridCard(
                         .fillMaxWidth()
                         .height(6.dp)
                         .clip(RoundedCornerShape(50)),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                    color = colorScheme.primary,
+                    trackColor = titleColor.copy(alpha = 0.14f),
                     strokeCap = StrokeCap.Round,
                     gapSize = 0.dp,
                     drawStopIndicator = {},
                 )
             }
         }
-        BookOverflowMenu(
-            expanded = menuOpen,
-            onDismiss = { menuOpen = false },
-            onRename = { menuOpen = false; onRename() },
-            onManageCollections = { menuOpen = false; onManageCollections() },
-            onRemove = { menuOpen = false; onRemove() },
-        )
     }
 }
 
 @Composable
 internal fun BookListCard(
     book: Book,
+    selectionMode: Boolean,
+    selected: Boolean,
     onClick: () -> Unit,
-    onRename: () -> Unit,
-    onManageCollections: () -> Unit,
-    onRemove: () -> Unit,
+    onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var menuOpen by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
+    val motion = MaterialTheme.motionScheme
+    val colorScheme = MaterialTheme.colorScheme
     val pct = (book.progress * 100).roundToInt()
 
-    val cardShape = MaterialTheme.shapes.largeIncreased
-    Box(modifier = modifier.fillMaxWidth()) {
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 0.97f else 1f,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "listBookScale",
+    )
+    val cornerRadius by animateDpAsState(
+        targetValue = if (selected) 28.dp else 22.dp,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "listBookCorner",
+    )
+    val borderWidth by animateDpAsState(
+        targetValue = if (selected) 2.5.dp else 1.dp,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "listBookBorderWidth",
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) colorScheme.primaryContainer else colorScheme.surfaceContainerLow,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "listBookBg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) colorScheme.primary else colorScheme.outlineVariant.copy(alpha = 0.45f),
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "listBookBorder",
+    )
+    val titleColor by animateColorAsState(
+        targetValue = if (selected) colorScheme.onPrimaryContainer else colorScheme.onSurface,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "listBookTitle",
+    )
+    val subtitleColor by animateColorAsState(
+        targetValue = if (selected) colorScheme.onPrimaryContainer.copy(alpha = 0.78f) else colorScheme.onSurfaceVariant,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "listBookSubtitle",
+    )
+
+    val cardShape = RoundedCornerShape(cornerRadius)
+    val coverCorner = (cornerRadius - 12.dp).coerceAtLeast(8.dp)
+    val selectLabel = stringResource(R.string.lib_select)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
+    ) {
         Surface(
             shape = cardShape,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-            ),
+            color = containerColor,
+            border = BorderStroke(width = borderWidth, color = borderColor),
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(cardShape)
                 .combinedClickable(
                     onClick = onClick,
-                    onLongClick = { menuOpen = true },
+                    onLongClickLabel = if (!selectionMode) selectLabel else null,
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongClick()
+                    },
+                )
+                .then(
+                    if (selectionMode) {
+                        Modifier.semantics {
+                            role = Role.Checkbox
+                            toggleableState = ToggleableState(selected)
+                        }
+                    } else {
+                        Modifier
+                    },
                 ),
         ) {
             Row(
@@ -1215,7 +1670,7 @@ internal fun BookListCard(
                     .height(IntrinsicSize.Min)
                     .padding(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalAlignment = Alignment.Top,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 BookCoverThumbnail(
                     coverPath = book.coverPath,
@@ -1224,7 +1679,7 @@ internal fun BookListCard(
                     modifier = Modifier
                         .width(58.dp)
                         .height(81.dp)
-                        .clip(RoundedCornerShape(10.dp)),
+                        .clip(RoundedCornerShape(coverCorner)),
                 )
                 Column(
                     modifier = Modifier
@@ -1235,6 +1690,7 @@ internal fun BookListCard(
                     Text(
                         text = book.title,
                         style = MaterialTheme.typography.titleMediumEmphasized,
+                        color = titleColor,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth(),
@@ -1257,13 +1713,13 @@ internal fun BookListCard(
                                     stringResource(R.string.lib_page_number, book.displayPageNumber)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = subtitleColor,
                                 maxLines = 1,
                             )
                             Text(
                                 text = stringResource(R.string.lib_progress_pct, pct),
                                 style = MaterialTheme.typography.labelSmallEmphasized,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = titleColor,
                             )
                         }
                         LinearProgressIndicator(
@@ -1272,23 +1728,23 @@ internal fun BookListCard(
                                 .fillMaxWidth()
                                 .height(6.dp)
                                 .clip(RoundedCornerShape(50)),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                            color = colorScheme.primary,
+                            trackColor = titleColor.copy(alpha = 0.14f),
                             strokeCap = StrokeCap.Round,
                             gapSize = 0.dp,
                             drawStopIndicator = {},
                         )
                     }
                 }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = selectionMode,
+                    enter = fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.6f),
+                    exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.6f),
+                ) {
+                    SelectionCheckBadge(selected = selected)
+                }
             }
         }
-        BookOverflowMenu(
-            expanded = menuOpen,
-            onDismiss = { menuOpen = false },
-            onRename = { menuOpen = false; onRename() },
-            onManageCollections = { menuOpen = false; onManageCollections() },
-            onRemove = { menuOpen = false; onRemove() },
-        )
     }
 }
 
@@ -1384,30 +1840,37 @@ private fun MenuSectionLabel(title: String) {
 }
 
 @Composable
-private fun BookOverflowMenu(
-    expanded: Boolean,
+internal fun RemoveBooksConfirmDialog(
+    count: Int,
     onDismiss: () -> Unit,
-    onRename: () -> Unit,
-    onManageCollections: () -> Unit,
-    onRemove: () -> Unit,
+    onConfirm: () -> Unit,
 ) {
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.lib_manage_collections)) },
-            leadingIcon = { Icon(AsfaraIcons.Folder, contentDescription = null) },
-            onClick = onManageCollections,
-        )
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.lib_rename)) },
-            leadingIcon = { Icon(AsfaraIcons.FreeText, contentDescription = null) },
-            onClick = onRename,
-        )
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.lib_remove_from_library)) },
-            leadingIcon = { Icon(AsfaraIcons.Delete, contentDescription = null) },
-            onClick = onRemove,
-        )
-    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(pluralStringResource(R.plurals.lib_remove_selected_confirm_title, count, count))
+        },
+        text = {
+            Text(pluralStringResource(R.plurals.lib_remove_selected_confirm_body, count, count))
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                shapes = ButtonDefaults.shapes(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+            ) {
+                Text(stringResource(R.string.lib_remove))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.lib_cancel))
+            }
+        },
+    )
 }
 
 private val coverBitmapCache = object : LruCache<String, Bitmap>(12 * 1024 * 1024) {
@@ -1798,8 +2261,8 @@ private fun CollectionsFilterSheet(
 }
 
 @Composable
-internal fun ManageBookCollectionsSheet(
-    book: Book,
+internal fun ManageBooksCollectionsSheet(
+    books: List<Book>,
     collections: List<BookCollection>,
     onToggle: (Long, Boolean) -> Unit,
     onCreateCollection: (String) -> Unit,
@@ -1810,6 +2273,12 @@ internal fun ManageBookCollectionsSheet(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
+    val subtitle = if (books.size == 1) {
+        books.first().title
+    } else {
+        pluralStringResource(R.plurals.lib_selection_count, books.size, books.size)
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -1823,7 +2292,7 @@ internal fun ManageBookCollectionsSheet(
         ) {
             CollectionSheetHeader(
                 title = stringResource(R.string.lib_manage_collections),
-                subtitle = book.title,
+                subtitle = subtitle,
             )
 
             CreateCollectionInputRow(onCreateCollection = onCreateCollection)
@@ -1839,19 +2308,26 @@ internal fun ManageBookCollectionsSheet(
                     verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
                 ) {
                     collections.forEachIndexed { index, col ->
-                        val checked = col.id in book.collectionIds
+                        val matchingCount = books.count { col.id in it.collectionIds }
+                        val checkState = when (matchingCount) {
+                            0 -> ToggleableState.Off
+                            books.size -> ToggleableState.On
+                            else -> ToggleableState.Indeterminate
+                        }
+                        val nextIncluded = checkState != ToggleableState.On
+                        val rowContainer = when (checkState) {
+                            ToggleableState.On -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                            ToggleableState.Indeterminate -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                            ToggleableState.Off -> MaterialTheme.colorScheme.surfaceContainer
+                        }
                         SegmentedListItem(
-                            onClick = { onToggle(col.id, !checked) },
+                            onClick = { onToggle(col.id, nextIncluded) },
                             shapes = ListItemDefaults.segmentedShapes(index = index, count = collections.size),
                             colors = ListItemDefaults.segmentedColors(
-                                containerColor = if (checked) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainer
-                                },
+                                containerColor = rowContainer,
                             ),
                             leadingContent = {
-                                Checkbox(checked = checked, onCheckedChange = null)
+                                TriStateCheckbox(state = checkState, onClick = null)
                             },
                             supportingContent = {
                                 Text(stringResource(R.string.lib_collection_book_count, col.bookCount))
@@ -1871,12 +2347,16 @@ internal fun ManageBookCollectionsSheet(
                             },
                             modifier = Modifier.semantics {
                                 role = Role.Checkbox
-                                toggleableState = ToggleableState(checked)
+                                toggleableState = checkState
                             },
                         ) {
                             Text(
                                 text = col.name,
-                                style = if (checked) MaterialTheme.typography.titleSmallEmphasized else MaterialTheme.typography.bodyLarge,
+                                style = if (checkState != ToggleableState.Off) {
+                                    MaterialTheme.typography.titleSmallEmphasized
+                                } else {
+                                    MaterialTheme.typography.bodyLarge
+                                },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )

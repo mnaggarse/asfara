@@ -54,4 +54,32 @@
     <string name="lib_clear_filter">إلغاء التصفية</string>
     <string name="lib_collection_book_count">%1$d كتاب</string>
     <string name="lib_collections_count">%1$d مجموعة</string>
+    <string name="lib_select">تحديد</string>
+    <string name="lib_select_all">تحديد الكل</string>
+    <string name="lib_deselect_all">إلغاء تحديد الكل</string>
+    <string name="lib_selected_all_state">تم تحديد الكل</string>
+    <string name="lib_selected_partial_state">تحديد جزئي</string>
+    <string name="lib_exit_selection">إنهاء التحديد</string>
+    <plurals name="lib_selection_count">
+        <item quantity="zero">لم يُحدد أي كتاب</item>
+        <item quantity="one">كتاب واحد محدد</item>
+        <item quantity="two">كتابان محددان</item>
+        <item quantity="few">%1$d كتب محددة</item>
+        <item quantity="many">%1$d كتاباً محدداً</item>
+        <item quantity="other">%1$d كتاب محدد</item>
+    </plurals>
+    <plurals name="lib_remove_selected_confirm_title">
+        <item quantity="one">إزالة كتاب واحد من المكتبة؟</item>
+        <item quantity="two">إزالة كتابين من المكتبة؟</item>
+        <item quantity="few">إزالة %1$d كتب من المكتبة؟</item>
+        <item quantity="many">إزالة %1$d كتاباً من المكتبة؟</item>
+        <item quantity="other">إزالة %1$d كتاب من المكتبة؟</item>
+    </plurals>
+    <plurals name="lib_remove_selected_confirm_body">
+        <item quantity="one">سيتم حذف الكتاب المحدد من التطبيق فقط، ولن يُحذف ملف الـ PDF الأصلي من جهازك.</item>
+        <item quantity="two">سيتم حذف الكتابين المحددين من التطبيق فقط، ولن تُحذف ملفات الـ PDF الأصلية من جهازك.</item>
+        <item quantity="few">سيتم حذف الـ %1$d كتب المحددة من التطبيق فقط، ولن تُحذف ملفات الـ PDF الأصلية من جهازك.</item>
+        <item quantity="many">سيتم حذف الـ %1$d كتاباً المحددة من التطبيق فقط، ولن تُحذف ملفات الـ PDF الأصلية من جهازك.</item>
+        <item quantity="other">سيتم حذف الـ %1$d كتاب المحددة من التطبيق فقط، ولن تُحذف ملفات الـ PDF الأصلية من جهازك.</item>
+    </plurals>
 </resources>

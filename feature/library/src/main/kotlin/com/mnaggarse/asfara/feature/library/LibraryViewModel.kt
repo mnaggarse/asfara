@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -43,7 +44,15 @@ data class LibraryUiState(
     val searchQuery: String = "",
     val isImporting: Boolean = false,
     val importingCount: Int = 0,
-)
+    val selectedBookIds: Set<Long> = emptySet(),
+) {
+    val isSelectionMode: Boolean
+        get() = selectedBookIds.isNotEmpty()
+    val allVisibleSelected: Boolean
+        get() = visibleBooks.isNotEmpty() && visibleBooks.all { it.id in selectedBookIds }
+    val selectedBooks: List<Book>
+        get() = visibleBooks.filter { it.id in selectedBookIds }
+}
 
 sealed interface LibraryEvent {
     data class PrunedMissingBooks(val count: Int) : LibraryEvent
@@ -76,6 +85,7 @@ class LibraryViewModel @Inject constructor(
     private val activeFilter = MutableStateFlow(BookFilter.ALL)
     private val activeCollectionId = MutableStateFlow<Long?>(null)
     private val importingCount = MutableStateFlow(0)
+    private val selectedBookIds = MutableStateFlow<Set<Long>>(emptySet())
     private var verifyJob: Job? = null
     private var lastVerifyElapsedMs: Long = 0L
 
@@ -86,13 +96,21 @@ class LibraryViewModel @Inject constructor(
         .map { it.viewMode to it.sortOption }
         .distinctUntilChanged()
 
+    private data class QueryAndSelectionState(
+        val filter: BookFilter,
+        val collectionId: Long?,
+        val importingCount: Int,
+        val selectedIds: Set<Long>,
+    )
+
     val uiState: StateFlow<LibraryUiState> = combine(
         libraryRepository.observeBooks(),
         libraryRepository.observeCollections(),
         displayPrefs,
         searchQuery,
-        combine(activeFilter, activeCollectionId, importingCount) { f, c, i -> Triple(f, c, i) },
-    ) { books, collections, (viewMode, sortOption), query, (filter, colId, importing) ->
+        combine(activeFilter, activeCollectionId, importingCount, selectedBookIds, ::QueryAndSelectionState),
+    ) { books, collections, (viewMode, sortOption), query, aux ->
+        val (filter, colId, importing, selectedIds) = aux
         val normQuery = normalizeArabicForSearch(query.trim())
         val filtered = books
             .asSequence()
@@ -127,6 +145,13 @@ class LibraryViewModel @Inject constructor(
             .filter { it.lastOpenedAtEpochMs != null }
             .maxByOrNull { it.lastOpenedAtEpochMs!! }
 
+        val visibleIds = filtered.mapTo(HashSet(filtered.size)) { it.id }
+        val validSelectedIds = if (selectedIds.isEmpty()) {
+            emptySet()
+        } else {
+            selectedIds.filterTo(LinkedHashSet()) { it in visibleIds }
+        }
+
         LibraryUiState(
             isLoading = false,
             allBooks = books,
@@ -140,6 +165,7 @@ class LibraryViewModel @Inject constructor(
             searchQuery = query,
             isImporting = importing > 0,
             importingCount = importing,
+            selectedBookIds = validSelectedIds,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryUiState())
 
@@ -204,28 +230,53 @@ class LibraryViewModel @Inject constructor(
     fun setFilter(filter: BookFilter) {
         activeCollectionId.value = null
         activeFilter.value = filter
+        selectedBookIds.value = emptySet()
     }
 
     fun selectCollection(collectionId: Long?) {
         activeCollectionId.value = collectionId
         if (collectionId != null) activeFilter.value = BookFilter.ALL
+        selectedBookIds.value = emptySet()
     }
 
     fun clearActiveFilterOrCollection() {
         activeCollectionId.value = null
         activeFilter.value = BookFilter.ALL
+        selectedBookIds.value = emptySet()
     }
 
     fun setSearchQuery(query: String) {
         searchQuery.value = query
+        selectedBookIds.value = emptySet()
+    }
+
+    fun toggleBookSelection(bookId: Long) {
+        selectedBookIds.update { current ->
+            if (bookId in current) current - bookId else current + bookId
+        }
+    }
+
+    fun toggleSelectAll() {
+        val visibleIds = uiState.value.visibleBooks.mapTo(LinkedHashSet()) { it.id }
+        if (visibleIds.isEmpty()) return
+        selectedBookIds.update { current ->
+            if (visibleIds.all { it in current }) emptySet() else visibleIds
+        }
+    }
+
+    fun clearSelection() {
+        selectedBookIds.value = emptySet()
     }
 
     fun renameBook(bookId: Long, newTitle: String) {
         viewModelScope.launch { libraryRepository.renameBook(bookId, newTitle) }
     }
 
-    fun removeBook(bookId: Long) {
-        viewModelScope.launch { libraryRepository.removeBook(bookId, revokePermission = true) }
+    fun removeBooks(bookIds: Collection<Long>) {
+        if (bookIds.isEmpty()) return
+        val ids = bookIds.toSet()
+        selectedBookIds.update { it - ids }
+        viewModelScope.launch { libraryRepository.removeBooks(ids, revokePermission = true) }
     }
 
     fun createCollection(name: String) {
@@ -239,8 +290,9 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
-    fun setBookInCollection(bookId: Long, collectionId: Long, included: Boolean) {
-        viewModelScope.launch { libraryRepository.setBookInCollection(bookId, collectionId, included) }
+    fun setBooksInCollection(bookIds: Collection<Long>, collectionId: Long, included: Boolean) {
+        if (bookIds.isEmpty()) return
+        viewModelScope.launch { libraryRepository.setBooksInCollection(bookIds, collectionId, included) }
     }
 
     companion object {

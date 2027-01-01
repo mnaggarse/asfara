@@ -55,10 +55,12 @@ interface LibraryRepository {
     suspend fun updateCropPrefs(bookId: Long, crop: CropSettings)
     suspend fun updateColorPrefs(bookId: Long, config: ReaderThemeConfig)
     suspend fun removeBook(bookId: Long, revokePermission: Boolean = true)
+    suspend fun removeBooks(bookIds: Collection<Long>, revokePermission: Boolean = true)
     suspend fun pruneMissingBooks(): Int
     suspend fun createCollection(name: String): Long
     suspend fun deleteCollection(collectionId: Long)
     suspend fun setBookInCollection(bookId: Long, collectionId: Long, included: Boolean)
+    suspend fun setBooksInCollection(bookIds: Collection<Long>, collectionId: Long, included: Boolean)
     suspend fun toggleBookmark(bookId: Long, pageIndex: Int, label: String): Boolean
     suspend fun deleteBookmark(bookmarkId: Long)
 }
@@ -188,14 +190,41 @@ class RoomLibraryRepository @Inject constructor(
         bookDao.deleteBookById(bookId)
         deleteCoverIfOwned(entity.coverPath)
         if (revokePermission) {
-            val uri = Uri.parse(entity.uri)
-            val both = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            runCatching {
-                context.contentResolver.releasePersistableUriPermission(uri, both)
-            }.onFailure {
-                runCatching { context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-                runCatching { context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+            releaseBookUriPermission(entity.uri)
+        }
+    }
+
+    override suspend fun removeBooks(bookIds: Collection<Long>, revokePermission: Boolean) = withContext(Dispatchers.IO) {
+        val ids = bookIds.distinct()
+        if (ids.isEmpty()) return@withContext
+        val chunks = ids.chunked(SQL_IN_CLAUSE_CHUNK_SIZE)
+        val entities = buildList {
+            for (chunk in chunks) {
+                addAll(bookDao.getBooksByIds(chunk))
             }
+        }
+        if (entities.isEmpty()) return@withContext
+        database.withTransaction {
+            for (chunk in chunks) {
+                bookDao.deleteBooksByIds(chunk)
+            }
+        }
+        for (entity in entities) {
+            deleteCoverIfOwned(entity.coverPath)
+            if (revokePermission) {
+                releaseBookUriPermission(entity.uri)
+            }
+        }
+    }
+
+    private fun releaseBookUriPermission(uriString: String) {
+        val uri = Uri.parse(uriString)
+        val both = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching {
+            context.contentResolver.releasePersistableUriPermission(uri, both)
+        }.onFailure {
+            runCatching { context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            runCatching { context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
         }
     }
 
@@ -277,6 +306,23 @@ class RoomLibraryRepository @Inject constructor(
         }
     }
 
+    override suspend fun setBooksInCollection(bookIds: Collection<Long>, collectionId: Long, included: Boolean) {
+        val ids = bookIds.distinct()
+        if (ids.isEmpty()) return
+        val chunks = ids.chunked(SQL_IN_CLAUSE_CHUNK_SIZE)
+        database.withTransaction {
+            if (included) {
+                for (chunk in chunks) {
+                    collectionDao.addBooksToCollection(chunk.map { BookCollectionCrossRef(it, collectionId) })
+                }
+            } else {
+                for (chunk in chunks) {
+                    collectionDao.removeBooksFromCollection(chunk, collectionId)
+                }
+            }
+        }
+    }
+
     override suspend fun toggleBookmark(bookId: Long, pageIndex: Int, label: String): Boolean =
         database.withTransaction {
             val existing = bookmarkDao.getBookmark(bookId, pageIndex)
@@ -298,5 +344,9 @@ class RoomLibraryRepository @Inject constructor(
 
     override suspend fun deleteBookmark(bookmarkId: Long) {
         bookmarkDao.deleteBookmarkById(bookmarkId)
+    }
+
+    private companion object {
+        const val SQL_IN_CLAUSE_CHUNK_SIZE = 500
     }
 }

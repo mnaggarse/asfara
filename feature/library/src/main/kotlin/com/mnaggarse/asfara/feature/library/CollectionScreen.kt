@@ -2,6 +2,11 @@
 
 package com.mnaggarse.asfara.feature.library
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +26,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FloatingToolbarDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -33,10 +39,12 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
@@ -59,12 +67,14 @@ import com.mnaggarse.asfara.core.readerengine.di.ReaderIoScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -74,7 +84,15 @@ data class CollectionUiState(
     val allCollections: List<BookCollection> = emptyList(),
     val books: List<Book> = emptyList(),
     val viewMode: ViewMode = ViewMode.GRID,
-)
+    val selectedBookIds: Set<Long> = emptySet(),
+) {
+    val isSelectionMode: Boolean
+        get() = selectedBookIds.isNotEmpty()
+    val allVisibleSelected: Boolean
+        get() = books.isNotEmpty() && books.all { it.id in selectedBookIds }
+    val selectedBooks: List<Book>
+        get() = books.filter { it.id in selectedBookIds }
+}
 
 @HiltViewModel
 class CollectionViewModel @Inject constructor(
@@ -85,6 +103,7 @@ class CollectionViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val collectionId: Long = savedStateHandle.get<Long>("collectionId") ?: -1L
+    private val selectedBookIds = MutableStateFlow<Set<Long>>(emptySet())
 
     private val displayPrefs = settingsRepository.settings
         .map { it.viewMode to it.sortOption }
@@ -94,7 +113,8 @@ class CollectionViewModel @Inject constructor(
         libraryRepository.observeCollections(),
         libraryRepository.observeBooks(),
         displayPrefs,
-    ) { collections, allBooks, (viewMode, sortOption) ->
+        selectedBookIds,
+    ) { collections, allBooks, (viewMode, sortOption), selectedIds ->
         val current = collections.firstOrNull { it.id == collectionId }
         val filtered = allBooks
             .filter { collectionId in it.collectionIds }
@@ -106,12 +126,19 @@ class CollectionViewModel @Inject constructor(
                     SortOption.DATE_ADDED -> list.sortedByDescending { it.addedAtEpochMs }
                 }
             }
+        val visibleIds = filtered.mapTo(HashSet(filtered.size)) { it.id }
+        val validSelectedIds = if (selectedIds.isEmpty()) {
+            emptySet()
+        } else {
+            selectedIds.filterTo(LinkedHashSet()) { it in visibleIds }
+        }
         CollectionUiState(
             isLoading = false,
             collection = current,
             allCollections = collections,
             books = filtered,
             viewMode = viewMode,
+            selectedBookIds = validSelectedIds,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CollectionUiState())
 
@@ -119,12 +146,33 @@ class CollectionViewModel @Inject constructor(
         viewModelScope.launch { settingsRepository.setViewMode(mode) }
     }
 
+    fun toggleBookSelection(bookId: Long) {
+        selectedBookIds.update { current ->
+            if (bookId in current) current - bookId else current + bookId
+        }
+    }
+
+    fun toggleSelectAll() {
+        val visibleIds = uiState.value.books.mapTo(LinkedHashSet()) { it.id }
+        if (visibleIds.isEmpty()) return
+        selectedBookIds.update { current ->
+            if (visibleIds.all { it in current }) emptySet() else visibleIds
+        }
+    }
+
+    fun clearSelection() {
+        selectedBookIds.value = emptySet()
+    }
+
     fun renameBook(bookId: Long, newTitle: String) {
         viewModelScope.launch { libraryRepository.renameBook(bookId, newTitle) }
     }
 
-    fun removeBook(bookId: Long) {
-        viewModelScope.launch { libraryRepository.removeBook(bookId, revokePermission = true) }
+    fun removeBooks(bookIds: Collection<Long>) {
+        if (bookIds.isEmpty()) return
+        val ids = bookIds.toSet()
+        selectedBookIds.update { it - ids }
+        viewModelScope.launch { libraryRepository.removeBooks(ids, revokePermission = true) }
     }
 
     fun createCollection(name: String) {
@@ -142,8 +190,9 @@ class CollectionViewModel @Inject constructor(
         }
     }
 
-    fun setBookInCollection(bookId: Long, colId: Long, included: Boolean) {
-        viewModelScope.launch { libraryRepository.setBookInCollection(bookId, colId, included) }
+    fun setBooksInCollection(bookIds: Collection<Long>, colId: Long, included: Boolean) {
+        if (bookIds.isEmpty()) return
+        viewModelScope.launch { libraryRepository.setBooksInCollection(bookIds, colId, included) }
     }
 }
 
@@ -157,10 +206,18 @@ fun CollectionScreen(
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
 
     var renameTarget by remember { mutableStateOf<Book?>(null) }
-    var removeTarget by remember { mutableStateOf<Book?>(null) }
+    var showRemoveSelectedDialog by rememberSaveable { mutableStateOf(false) }
     var deleteCollectionTarget by remember { mutableStateOf<BookCollection?>(null) }
-    var collectionTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showManageBooksCollectionsSheet by rememberSaveable { mutableStateOf(false) }
     var isExitingAfterDelete by remember { mutableStateOf(false) }
+    var lastSelectedCount by remember { mutableIntStateOf(0) }
+    if (state.selectedBookIds.isNotEmpty()) {
+        lastSelectedCount = state.selectedBookIds.size
+    }
+
+    BackHandler(enabled = state.isSelectionMode) {
+        viewModel.clearSelection()
+    }
 
     // If the currently viewed collection is deleted externally, exit cleanly back to the library.
     LaunchedEffect(state.isLoading, state.collection, isExitingAfterDelete) {
@@ -174,63 +231,82 @@ fun CollectionScreen(
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = currentCollection?.name.orEmpty(),
-                            style = MaterialTheme.typography.titleLargeEmphasized,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (currentCollection != null) {
-                            Text(
-                                text = stringResource(R.string.lib_collection_book_count, state.books.size),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
-                    }
+            val motion = MaterialTheme.motionScheme
+            AnimatedContent(
+                targetState = state.isSelectionMode,
+                transitionSpec = {
+                    fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.defaultEffectsSpec())
                 },
-                navigationIcon = {
-                    IconButton(onClick = onBack, shapes = IconButtonDefaults.shapes()) {
-                        Icon(AsfaraIcons.Back, contentDescription = stringResource(R.string.lib_back))
-                    }
-                },
-                actions = {
-                    val isGrid = state.viewMode == ViewMode.GRID
-                    FilledTonalIconButton(
-                        onClick = { viewModel.setViewMode(if (isGrid) ViewMode.LIST else ViewMode.GRID) },
-                        shapes = IconButtonDefaults.shapes(),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        ),
-                    ) {
-                        Icon(
-                            imageVector = if (isGrid) AsfaraIcons.ListView else AsfaraIcons.GridView,
-                            contentDescription = stringResource(if (isGrid) R.string.lib_view_list else R.string.lib_view_grid),
-                        )
-                    }
-                    if (currentCollection != null) {
-                        Spacer(Modifier.width(4.dp))
-                        FilledTonalIconButton(
-                            onClick = { deleteCollectionTarget = currentCollection },
-                            shapes = IconButtonDefaults.shapes(),
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            ),
-                        ) {
-                            Icon(
-                                imageVector = AsfaraIcons.Delete,
-                                contentDescription = stringResource(R.string.lib_delete_collection),
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(6.dp))
-                },
-                scrollBehavior = scrollBehavior,
-            )
+                label = "collectionTopBar",
+            ) { inSelectionMode ->
+                if (inSelectionMode) {
+                    SelectionTopAppBar(
+                        selectedCount = if (state.selectedBookIds.isNotEmpty()) state.selectedBookIds.size else lastSelectedCount,
+                        allSelected = state.allVisibleSelected,
+                        onClearSelection = viewModel::clearSelection,
+                        onToggleSelectAll = viewModel::toggleSelectAll,
+                        scrollBehavior = scrollBehavior,
+                    )
+                } else {
+                    TopAppBar(
+                        title = {
+                            Column {
+                                Text(
+                                    text = currentCollection?.name.orEmpty(),
+                                    style = MaterialTheme.typography.titleLargeEmphasized,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (currentCollection != null) {
+                                    Text(
+                                        text = stringResource(R.string.lib_collection_book_count, state.books.size),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = onBack, shapes = IconButtonDefaults.shapes()) {
+                                Icon(AsfaraIcons.Back, contentDescription = stringResource(R.string.lib_back))
+                            }
+                        },
+                        actions = {
+                            val isGrid = state.viewMode == ViewMode.GRID
+                            FilledTonalIconButton(
+                                onClick = { viewModel.setViewMode(if (isGrid) ViewMode.LIST else ViewMode.GRID) },
+                                shapes = IconButtonDefaults.shapes(),
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                ),
+                            ) {
+                                Icon(
+                                    imageVector = if (isGrid) AsfaraIcons.ListView else AsfaraIcons.GridView,
+                                    contentDescription = stringResource(if (isGrid) R.string.lib_view_list else R.string.lib_view_grid),
+                                )
+                            }
+                            if (currentCollection != null) {
+                                Spacer(Modifier.width(4.dp))
+                                FilledTonalIconButton(
+                                    onClick = { deleteCollectionTarget = currentCollection },
+                                    shapes = IconButtonDefaults.shapes(),
+                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    ),
+                                ) {
+                                    Icon(
+                                        imageVector = AsfaraIcons.Delete,
+                                        contentDescription = stringResource(R.string.lib_delete_collection),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(6.dp))
+                        },
+                        scrollBehavior = scrollBehavior,
+                    )
+                }
+            }
         },
     ) { padding ->
         Box(
@@ -238,6 +314,7 @@ fun CollectionScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
+            val bottomPadding = if (state.isSelectionMode) 112.dp else 32.dp
             if (!state.isLoading && state.books.isEmpty()) {
                 AsfaraEmptyState(
                     icon = AsfaraIcons.Folder,
@@ -247,18 +324,25 @@ fun CollectionScreen(
             } else if (state.viewMode == ViewMode.GRID) {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 104.dp),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     items(state.books, key = { it.id }) { book ->
+                        val isSelected = book.id in state.selectedBookIds
                         BookGridCard(
                             book = book,
-                            onClick = { onOpenBook(book.id) },
-                            onRename = { renameTarget = book },
-                            onManageCollections = { collectionTargetId = book.id },
-                            onRemove = { removeTarget = book },
+                            selectionMode = state.isSelectionMode,
+                            selected = isSelected,
+                            onClick = {
+                                if (state.isSelectionMode) {
+                                    viewModel.toggleBookSelection(book.id)
+                                } else {
+                                    onOpenBook(book.id)
+                                }
+                            },
+                            onLongClick = { viewModel.toggleBookSelection(book.id) },
                             modifier = Modifier.animateItem(
                                 placementSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
                             ),
@@ -267,17 +351,24 @@ fun CollectionScreen(
                 }
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     items(state.books, key = { it.id }) { book ->
+                        val isSelected = book.id in state.selectedBookIds
                         BookListCard(
                             book = book,
-                            onClick = { onOpenBook(book.id) },
-                            onRename = { renameTarget = book },
-                            onManageCollections = { collectionTargetId = book.id },
-                            onRemove = { removeTarget = book },
+                            selectionMode = state.isSelectionMode,
+                            selected = isSelected,
+                            onClick = {
+                                if (state.isSelectionMode) {
+                                    viewModel.toggleBookSelection(book.id)
+                                } else {
+                                    onOpenBook(book.id)
+                                }
+                            },
+                            onLongClick = { viewModel.toggleBookSelection(book.id) },
                             modifier = Modifier.animateItem(
                                 placementSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
                             ),
@@ -285,6 +376,23 @@ fun CollectionScreen(
                     }
                 }
             }
+
+            SelectionFloatingToolbar(
+                visible = state.isSelectionMode,
+                selectedCount = if (state.selectedBookIds.isNotEmpty()) state.selectedBookIds.size else lastSelectedCount,
+                onManageCollections = {
+                    if (state.selectedBooks.isNotEmpty()) showManageBooksCollectionsSheet = true
+                },
+                onRename = {
+                    state.selectedBooks.singleOrNull()?.let { renameTarget = it }
+                },
+                onRemove = {
+                    if (state.selectedBookIds.isNotEmpty()) showRemoveSelectedDialog = true
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = FloatingToolbarDefaults.ScreenOffset),
+            )
         }
     }
 
@@ -299,28 +407,21 @@ fun CollectionScreen(
         )
     }
 
-    removeTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { removeTarget = null },
-            title = { Text(stringResource(R.string.lib_remove_confirm_title)) },
-            text = { Text(stringResource(R.string.lib_remove_confirm_body)) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.removeBook(target.id)
-                        removeTarget = null
-                    },
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    Text(stringResource(R.string.lib_remove))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { removeTarget = null }) {
-                    Text(stringResource(R.string.lib_cancel))
-                }
-            },
-        )
+    if (showRemoveSelectedDialog) {
+        val count = state.selectedBookIds.size
+        if (count > 0) {
+            RemoveBooksConfirmDialog(
+                count = count,
+                onDismiss = { showRemoveSelectedDialog = false },
+                onConfirm = {
+                    val ids = state.selectedBookIds
+                    showRemoveSelectedDialog = false
+                    viewModel.removeBooks(ids)
+                },
+            )
+        } else {
+            showRemoveSelectedDialog = false
+        }
     }
 
     deleteCollectionTarget?.let { target ->
@@ -354,21 +455,23 @@ fun CollectionScreen(
         )
     }
 
-    collectionTargetId?.let { targetId ->
-        val liveBook = state.books.firstOrNull { it.id == targetId }
-        if (liveBook != null) {
-            ManageBookCollectionsSheet(
-                book = liveBook,
+    if (showManageBooksCollectionsSheet) {
+        val liveBooks = state.selectedBooks
+        if (liveBooks.isNotEmpty()) {
+            ManageBooksCollectionsSheet(
+                books = liveBooks,
                 collections = state.allCollections,
-                onToggle = { colId, included -> viewModel.setBookInCollection(liveBook.id, colId, included) },
+                onToggle = { colId, included ->
+                    viewModel.setBooksInCollection(liveBooks.map { it.id }, colId, included)
+                },
                 onCreateCollection = viewModel::createCollection,
                 onDeleteCollection = { id ->
                     deleteCollectionTarget = state.allCollections.firstOrNull { it.id == id }
                 },
-                onDismiss = { collectionTargetId = null },
+                onDismiss = { showManageBooksCollectionsSheet = false },
             )
         } else {
-            collectionTargetId = null
+            showManageBooksCollectionsSheet = false
         }
     }
 }

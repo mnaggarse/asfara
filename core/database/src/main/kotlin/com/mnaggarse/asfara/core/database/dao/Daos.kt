@@ -24,6 +24,9 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE id = :id LIMIT 1")
     suspend fun getBookById(id: Long): BookEntity?
 
+    @Query("SELECT * FROM books WHERE id IN (:bookIds)")
+    suspend fun getBooksByIds(bookIds: List<Long>): List<BookEntity>
+
     @Query("SELECT * FROM books WHERE uri = :uri LIMIT 1")
     suspend fun getBookByUri(uri: String): BookEntity?
 
@@ -53,6 +56,9 @@ interface BookDao {
 
     @Query("DELETE FROM books WHERE id = :bookId")
     suspend fun deleteBookById(bookId: Long)
+
+    @Query("DELETE FROM books WHERE id IN (:bookIds)")
+    suspend fun deleteBooksByIds(bookIds: List<Long>)
 }
 
 @Dao
@@ -78,8 +84,14 @@ interface CollectionDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun addBookToCollection(ref: BookCollectionCrossRef)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addBooksToCollection(refs: List<BookCollectionCrossRef>)
+
     @Query("DELETE FROM book_collection_cross_ref WHERE bookId = :bookId AND collectionId = :collectionId")
     suspend fun removeBookFromCollection(bookId: Long, collectionId: Long)
+
+    @Query("DELETE FROM book_collection_cross_ref WHERE collectionId = :collectionId AND bookId IN (:bookIds)")
+    suspend fun removeBooksFromCollection(bookIds: List<Long>, collectionId: Long)
 }
 
 @Dao

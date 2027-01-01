@@ -54,4 +54,22 @@
     <string name="lib_clear_filter">Clear filter</string>
     <string name="lib_collection_book_count">%1$d book(s)</string>
     <string name="lib_collections_count">%1$d collection(s)</string>
+    <string name="lib_select">Select</string>
+    <string name="lib_select_all">Select all</string>
+    <string name="lib_deselect_all">Deselect all</string>
+    <string name="lib_selected_all_state">All selected</string>
+    <string name="lib_selected_partial_state">Partially selected</string>
+    <string name="lib_exit_selection">Exit selection</string>
+    <plurals name="lib_selection_count">
+        <item quantity="one">%1$d selected</item>
+        <item quantity="other">%1$d selected</item>
+    </plurals>
+    <plurals name="lib_remove_selected_confirm_title">
+        <item quantity="one">Remove %1$d book from library?</item>
+        <item quantity="other">Remove %1$d books from library?</item>
+    </plurals>
+    <plurals name="lib_remove_selected_confirm_body">
+        <item quantity="one">This only removes the selected book from Asfara. The original PDF file on your device stays untouched.</item>
+        <item quantity="other">This only removes the %1$d selected books from Asfara. The original PDF files on your device stay untouched.</item>
+    </plurals>
 </resources>

@@ -351,6 +351,20 @@ object AsfaraIcons {
         }
     }
 
+    val SelectAll: ImageVector by lazy {
+        vec("SelectAll") {
+            stroked(1.9f) {
+                // Dashed outer corner brackets
+                moveTo(3f, 7f); verticalLineTo(4f); arcToRelative(1f, 1f, 0f, false, true, 1f, -1f); horizontalLineTo(7f)
+                moveTo(17f, 3f); horizontalLineTo(20f); arcToRelative(1f, 1f, 0f, false, true, 1f, 1f); verticalLineTo(7f)
+                moveTo(21f, 17f); verticalLineTo(20f); arcToRelative(1f, 1f, 0f, false, true, -1f, 1f); horizontalLineTo(17f)
+                moveTo(7f, 21f); horizontalLineTo(4f); arcToRelative(1f, 1f, 0f, false, true, -1f, -1f); verticalLineTo(17f)
+                // Inner selected square
+                moveTo(8f, 8f); horizontalLineTo(16f); verticalLineTo(16f); horizontalLineTo(8f); close()
+            }
+        }
+    }
+
     val ChevronRight: ImageVector by lazy {
         vec("ChevronRight", autoMirror = true) {
             stroked(2f) { moveTo(9f, 6f); lineTo(15f, 12f); lineTo(9f, 18f) }
