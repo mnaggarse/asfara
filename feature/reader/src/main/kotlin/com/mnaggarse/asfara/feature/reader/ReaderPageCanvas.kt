@@ -112,6 +112,7 @@ data class ViewportZoomState(
     val scale: Float = 1f,
     val panX: Float = 0f,
     val panY: Float = 0f,
+    val scrollToken: Long = 0L,
 )
 
 private data class NormalPageSnapshot(

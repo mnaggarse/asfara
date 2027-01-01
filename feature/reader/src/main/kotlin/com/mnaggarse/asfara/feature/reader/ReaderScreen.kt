@@ -13,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -126,6 +127,7 @@ import com.mnaggarse.asfara.core.model.PageScrollMode
 import com.mnaggarse.asfara.core.model.ReadingDirection
 import com.mnaggarse.asfara.core.model.ToolStyle
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -157,7 +159,11 @@ fun ReaderScreen(
     var panOffsetY by remember { mutableFloatStateOf(0f) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     val viewportCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    val viewportZoomProvider = remember { { ViewportZoomState(zoomScale, panOffsetX, panOffsetY) } }
+    val scrollTokenProviderRef = remember { arrayOf<() -> Long>({ 0L }) }
+    val scrollOverflowRef = remember { arrayOfNulls<(Float, Float) -> Unit>(1) }
+    val viewportZoomProvider = remember {
+        { ViewportZoomState(zoomScale, panOffsetX, panOffsetY, scrollTokenProviderRef[0]()) }
+    }
     val viewportCoordsProvider = remember { { viewportCoordsRef[0] } }
     var topBarHeightPx by remember { mutableIntStateOf(0) }
     var pageCounterHeightPx by remember { mutableIntStateOf(0) }
@@ -334,8 +340,20 @@ fun ReaderScreen(
                         val size = latestContainerSize
                         val maxX = if (size.width > 0) (size.width * (nextScale - 1f)) / 2f else 0f
                         val maxY = if (size.height > 0) (size.height * (nextScale - 1f)) / 2f else 0f
-                        panOffsetX = (panOffsetX + panChange.x).coerceIn(-maxX, maxX)
-                        panOffsetY = (panOffsetY + panChange.y).coerceIn(-maxY, maxY)
+                        val rawX = panOffsetX + panChange.x
+                        val rawY = panOffsetY + panChange.y
+                        val clampedX = rawX.coerceIn(-maxX, maxX)
+                        val clampedY = rawY.coerceIn(-maxY, maxY)
+                        panOffsetX = clampedX
+                        panOffsetY = clampedY
+                        // Forward edge overflow straight into the underlying list/pager so zoomed reading never hits a wall.
+                        if (abs(zoomChange - 1f) < 0.01f) {
+                            val overflowX = rawX - clampedX
+                            val overflowY = rawY - clampedY
+                            if (overflowX != 0f || overflowY != 0f) {
+                                scrollOverflowRef[0]?.invoke(overflowX, overflowY)
+                            }
+                        }
                     } else {
                         panOffsetX = 0f
                         panOffsetY = 0f
@@ -406,6 +424,15 @@ fun ReaderScreen(
                         var scrubJob by remember { mutableStateOf<Job?>(null) }
 
                         DisposableEffect(listState) {
+                            scrollTokenProviderRef[0] = {
+                                (listState.firstVisibleItemIndex.toLong() shl 32) or
+                                    (listState.firstVisibleItemScrollOffset.toLong() and 0xFFFFFFFFL)
+                            }
+                            scrollOverflowRef[0] = { _, overflowY ->
+                                if (overflowY != 0f && zoomScale > 1.05f) {
+                                    listState.dispatchRawDelta(-overflowY / zoomScale)
+                                }
+                            }
                             scrubScrollCallback = { pageIdx ->
                                 scrubJob?.cancel()
                                 scrubJob = scope.launch {
@@ -415,6 +442,8 @@ fun ReaderScreen(
                             onDispose {
                                 scrubJob?.cancel()
                                 scrubScrollCallback = null
+                                scrollTokenProviderRef[0] = { 0L }
+                                scrollOverflowRef[0] = null
                             }
                         }
                         LaunchedEffect(listState) {
@@ -545,7 +574,21 @@ fun ReaderScreen(
                     val latestDragging by rememberUpdatedState(isHandleDragging)
                     var scrubJob by remember { mutableStateOf<Job?>(null) }
 
+                    val latestIsRtl by rememberUpdatedState(state.readingDirection == ReadingDirection.RTL)
+                    val latestPageCount by rememberUpdatedState(state.pageCount)
+                    val snapSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+
                     DisposableEffect(pagerState) {
+                        scrollTokenProviderRef[0] = {
+                            (pagerState.currentPage.toLong() shl 32) or
+                                (pagerState.currentPageOffsetFraction.toBits().toLong() and 0xFFFFFFFFL)
+                        }
+                        scrollOverflowRef[0] = { overflowX, _ ->
+                            if (overflowX != 0f && zoomScale > 1.05f) {
+                                val dirSign = if (latestIsRtl) 1f else -1f
+                                pagerState.dispatchRawDelta((overflowX / zoomScale) * dirSign)
+                            }
+                        }
                         scrubScrollCallback = { pageIdx ->
                             scrubJob?.cancel()
                             scrubJob = scope.launch {
@@ -555,7 +598,53 @@ fun ReaderScreen(
                         onDispose {
                             scrubJob?.cancel()
                             scrubScrollCallback = null
+                            scrollTokenProviderRef[0] = { 0L }
+                            scrollOverflowRef[0] = null
                         }
+                    }
+                    // Snap the pager cleanly (and align panOffsetX to the entered page edge) once a zoomed edge-drag ends.
+                    var zoomedDragStartPage by remember { mutableIntStateOf(-1) }
+                    LaunchedEffect(pagerState, transformState) {
+                        snapshotFlow { transformState.isTransformInProgress }
+                            .distinctUntilChanged()
+                            .collectLatest { inProgress ->
+                                if (inProgress) {
+                                    zoomedDragStartPage = pagerState.currentPage
+                                } else if (zoomedDragStartPage >= 0 && abs(pagerState.currentPageOffsetFraction) > 0.001f) {
+                                    val startPage = zoomedDragStartPage
+                                    zoomedDragStartPage = -1
+                                    val currentPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                                    val deltaFromStart = currentPos - startPage
+                                    val maxIdx = (latestPageCount - 1).coerceAtLeast(0)
+                                    val targetPage = when {
+                                        deltaFromStart > 0.16f -> (startPage + 1).coerceAtLeast((currentPos + 0.5f).toInt())
+                                        deltaFromStart < -0.16f -> (startPage - 1).coerceAtMost((currentPos + 0.5f).toInt())
+                                        else -> startPage
+                                    }.coerceIn(0, maxIdx)
+                                    val size = latestContainerSize
+                                    val maxX = if (size.width > 0) (size.width * (zoomScale - 1f)) / 2f else 0f
+                                    if (targetPage != startPage && zoomScale > 1.05f && maxX > 0f && size.width > 0) {
+                                        val dirSign = if (latestIsRtl) 1f else -1f
+                                        val targetPanX = if (targetPage > startPage) -dirSign * maxX else dirSign * maxX
+                                        val startPanX = panOffsetX
+                                        val totalOffsetDelta = targetPage - currentPos
+                                        val anim = Animatable(0f)
+                                        var prevT = 0f
+                                        anim.animateTo(1f, snapSpec) {
+                                            val dt = value - prevT
+                                            prevT = value
+                                            pagerState.dispatchRawDelta(totalOffsetDelta * dt * size.width)
+                                            panOffsetX = startPanX + (targetPanX - startPanX) * value
+                                        }
+                                        pagerState.scrollToPage(targetPage)
+                                        panOffsetX = targetPanX
+                                    } else {
+                                        pagerState.animateScrollToPage(targetPage)
+                                    }
+                                } else {
+                                    zoomedDragStartPage = -1
+                                }
+                            }
                     }
                     LaunchedEffect(pagerState) {
                         snapshotFlow { pagerState.currentPage }
@@ -576,8 +665,6 @@ fun ReaderScreen(
                     } else {
                         LayoutDirection.Ltr
                     }
-                    val latestIsRtl by rememberUpdatedState(state.readingDirection == ReadingDirection.RTL)
-                    val latestPageCount by rememberUpdatedState(state.pageCount)
                     val twoFingerPagerModifier = if (state.activeTool != AnnotTool.NONE && zoomScale <= 1.05f) {
                         Modifier.pointerInput(pagerState) {
                             awaitEachGesture {
