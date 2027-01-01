@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -337,7 +338,9 @@ fun TextSelectionActionPopup(
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onDismiss: () -> Unit,
-    showTextActions: Boolean = true,
+    showCopyAction: Boolean = true,
+    showShareAction: Boolean = true,
+    isExtractingText: Boolean = false,
 ) {
     val density = LocalDensity.current
     val gapPx = with(density) { 10.dp.roundToPx() }
@@ -395,11 +398,26 @@ fun TextSelectionActionPopup(
                 IconButton(onClick = { onApplyMarkup(AnnotationType.SQUIGGLY) }, modifier = Modifier.size(44.dp)) {
                     Icon(AsfaraIcons.Squiggly, contentDescription = stringResource(R.string.rdr_tool_squiggly), modifier = Modifier.size(19.dp))
                 }
-                if (showTextActions) {
+                if (showCopyAction || showShareAction) {
                     VerticalDivider(modifier = Modifier.height(22.dp).padding(horizontal = 2.dp))
-                    IconButton(onClick = onCopy, modifier = Modifier.size(44.dp)) {
-                        Icon(AsfaraIcons.Copy, contentDescription = stringResource(R.string.rdr_copy), modifier = Modifier.size(19.dp))
+                }
+                if (showCopyAction) {
+                    IconButton(
+                        onClick = onCopy,
+                        enabled = !isExtractingText,
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        if (isExtractingText) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(AsfaraIcons.Copy, contentDescription = stringResource(R.string.rdr_copy), modifier = Modifier.size(19.dp))
+                        }
                     }
+                }
+                if (showShareAction) {
                     IconButton(onClick = onShare, modifier = Modifier.size(44.dp)) {
                         Icon(AsfaraIcons.Share, contentDescription = stringResource(R.string.rdr_share), modifier = Modifier.size(19.dp))
                     }

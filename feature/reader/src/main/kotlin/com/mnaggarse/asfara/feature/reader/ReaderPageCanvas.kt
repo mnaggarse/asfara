@@ -186,9 +186,10 @@ fun ReaderPageView(
     onErasePath: (Int, List<NormalizedPoint>, Float, Float) -> Unit,
     onTextSelected: (PendingTextSelection) -> Unit,
     onApplySelectionMarkup: (PendingTextSelection, AnnotationType) -> Unit,
-    onCopySelection: (String) -> Unit,
-    onShareSelection: (String) -> Unit,
+    onCopySelection: (PendingTextSelection) -> Unit,
+    onShareSelection: (PendingTextSelection) -> Unit,
     onDismissSelection: () -> Unit,
+    isExtractingSelectionText: Boolean = false,
     onCommitInk: (Int, List<NormalizedPoint>, NormalizedRect) -> Unit,
     onCommitShape: (Int, AnnotationType, NormalizedRect, NormalizedPoint?, NormalizedPoint?) -> Unit,
     modifier: Modifier = Modifier,
@@ -1269,10 +1270,12 @@ fun ReaderPageView(
                     anchorRightNorm = anchorR,
                     anchorBottomNorm = anchorB,
                     onApplyMarkup = { type -> onApplySelectionMarkup(sel, type) },
-                    onCopy = { onCopySelection(sel.text) },
-                    onShare = { onShareSelection(sel.text) },
+                    onCopy = { onCopySelection(sel) },
+                    onShare = { onShareSelection(sel) },
                     onDismiss = onDismissSelection,
-                    showTextActions = !sel.isVisualOnly,
+                    showCopyAction = true,
+                    showShareAction = !sel.isVisualOnly,
+                    isExtractingText = isExtractingSelectionText,
                 )
             }
         }

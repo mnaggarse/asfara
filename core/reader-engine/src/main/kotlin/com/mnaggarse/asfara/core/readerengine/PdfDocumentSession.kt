@@ -690,6 +690,93 @@ class PdfDocumentSession internal constructor(
         return detected
     }
 
+    /**
+     * Renders an arbitrary normalized sub-rectangle of the full page in standard Day colors
+     * (independent of twilight/night/invert modes) as ARGB_8888 for crisp on-demand OCR cropping.
+     */
+    suspend fun renderDayPageRegion(
+        pageIndex: Int,
+        region: NormalizedRect,
+        targetWidthPx: Int,
+        targetHeightPx: Int,
+    ): Bitmap? = mutex.withLock {
+        if (pageIndex !in 0 until pageCountInternal) return@withLock null
+        currentCoroutineContext().ensureActive()
+        withContext(Dispatchers.IO) {
+            currentCoroutineContext().ensureActive()
+            val p = ensureProcess()
+            val needsThemeSwap = activeTheme.colorMode.twilightEnabled || activeTheme.invertImages
+            if (needsThemeSwap) {
+                sendThemeConfigLocked(p, ReaderThemeConfig())
+                if (loadedPages.remove(pageIndex)) {
+                    runCatching { p.sendCommand(StProtocol.CMD_REQ_PAGE_FREE, listOf(StProtocol.DataItem.IntItem(pageIndex))) }
+                }
+            }
+            try {
+                val dims = dimsCache[pageIndex] ?: run {
+                    val info = p.sendCommand(
+                        StProtocol.CMD_REQ_PAGE_INFO,
+                        listOf(StProtocol.DataItem.IntItem(pageIndex)),
+                    )
+                    val arr = info.items.firstOrNull()?.asFloatArray()
+                    val d = if (arr != null && arr.size >= 2 && arr[0] > 0f && arr[1] > 0f) {
+                        PageDimensions(arr[0], arr[1])
+                    } else {
+                        PageDimensions(595f, 842f)
+                    }
+                    dimsCache[pageIndex] = d
+                    d
+                }
+                if (pageIndex !in loadedPages) {
+                    val loadRes = p.sendCommand(
+                        StProtocol.CMD_REQ_PAGE,
+                        listOf(StProtocol.DataItem.IntItem(pageIndex), StProtocol.DataItem.IntItem(0)),
+                    )
+                    if (loadRes.result != StProtocol.RES_OK) return@withContext null
+                    loadedPages.add(pageIndex)
+                    if (!needsThemeSwap) evictDistantPagesLocked(p, pageIndex)
+                }
+                val rL = region.left.coerceIn(0f, 0.9999f)
+                val rT = region.top.coerceIn(0f, 0.9999f)
+                val rR = region.right.coerceIn(rL + 0.0001f, 1f)
+                val rB = region.bottom.coerceIn(rT + 0.0001f, 1f)
+                val regW = rR - rL
+                val regH = rB - rT
+
+                val (w, h) = clampBitmapSize(targetWidthPx, targetHeightPx)
+                val sx = w / (dims.widthPt * regW)
+                val sy = h / (dims.heightPt * regH)
+                val tx = -rL * dims.widthPt * sx
+                val ty = -rT * dims.heightPt * sy
+                val matrix = floatArrayOf(sx, 0f, 0f, sy, tx, ty)
+
+                val res = p.sendCommand(
+                    StProtocol.CMD_REQ_PAGE_RENDER,
+                    listOf(
+                        StProtocol.DataItem.IntItem(pageIndex),
+                        StProtocol.DataItem.IntItem(w),
+                        StProtocol.DataItem.IntItem(h),
+                        StProtocol.DataItem.floatArray(matrix),
+                        StProtocol.DataItem.IntItem(0),
+                    ),
+                )
+                if (res.result != StProtocol.RES_OK) return@withContext null
+                val bytes = (res.items.firstOrNull() as? StProtocol.DataItem.BytesItem)?.bytes ?: return@withContext null
+                if (bytes.size != w * h * 4) return@withContext null
+                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                    copyPixelsFromBuffer(ByteBuffer.wrap(bytes))
+                }
+            } finally {
+                if (needsThemeSwap) {
+                    if (loadedPages.remove(pageIndex)) {
+                        runCatching { p.sendCommand(StProtocol.CMD_REQ_PAGE_FREE, listOf(StProtocol.DataItem.IntItem(pageIndex))) }
+                    }
+                    sendThemeConfigLocked(p, activeTheme)
+                }
+            }
+        }
+    }
+
     private fun renderDayPageForDetectionLocked(
         p: EraPdfProcess,
         pageIndex: Int,

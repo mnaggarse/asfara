@@ -151,6 +151,36 @@ fun ReaderScreen(
 
     var pendingNotePlacement by remember { mutableStateOf<Pair<Int, NormalizedPoint>?>(null) }
     var pendingSelection by remember { mutableStateOf<PendingTextSelection?>(null) }
+    var isExtractingSelectionText by remember { mutableStateOf(false) }
+    var extractSelectionJob by remember { mutableStateOf<Job?>(null) }
+    fun handleCopySelection(sel: PendingTextSelection) {
+        if (!sel.isVisualOnly) {
+            copyText(context, sel.text)
+            scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.rdr_copied)) }
+            pendingSelection = null
+            return
+        }
+        if (isExtractingSelectionText) return
+        extractSelectionJob?.cancel()
+        isExtractingSelectionText = true
+        extractSelectionJob = scope.launch {
+            try {
+                val result = viewModel.extractSelectionText(sel.pageIndex, sel.quadRects)
+                val extracted = result.getOrNull().orEmpty()
+                when {
+                    result.isFailure -> snackbarHostState.showSnackbar(context.getString(R.string.rdr_ocr_failed))
+                    extracted.isBlank() -> snackbarHostState.showSnackbar(context.getString(R.string.rdr_ocr_empty))
+                    else -> {
+                        copyText(context, extracted)
+                        snackbarHostState.showSnackbar(context.getString(R.string.rdr_copied))
+                        if (pendingSelection === sel) pendingSelection = null
+                    }
+                }
+            } finally {
+                isExtractingSelectionText = false
+            }
+        }
+    }
     var inlineFreeTextSession by remember { mutableStateOf<InlineFreeTextSession?>(null) }
     var noteTargetRef by remember { mutableStateOf<Pair<Int, Int>?>(null) } // (pageIndex, objNum)
 
@@ -556,16 +586,17 @@ fun ReaderScreen(
                                         )
                                         pendingSelection = null
                                     },
-                                    onCopySelection = { txt ->
-                                        copyText(context, txt)
-                                        scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.rdr_copied)) }
+                                    isExtractingSelectionText = isExtractingSelectionText,
+                                    onCopySelection = ::handleCopySelection,
+                                    onShareSelection = { sel ->
+                                        shareText(context, sel.text)
                                         pendingSelection = null
                                     },
-                                    onShareSelection = { txt ->
-                                        shareText(context, txt)
+                                    onDismissSelection = {
+                                        extractSelectionJob?.cancel()
+                                        isExtractingSelectionText = false
                                         pendingSelection = null
                                     },
-                                    onDismissSelection = { pendingSelection = null },
                                 )
                             }
                         }
@@ -773,16 +804,17 @@ fun ReaderScreen(
                                         )
                                         pendingSelection = null
                                     },
-                                    onCopySelection = { txt ->
-                                        copyText(context, txt)
-                                        scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.rdr_copied)) }
+                                    isExtractingSelectionText = isExtractingSelectionText,
+                                    onCopySelection = ::handleCopySelection,
+                                    onShareSelection = { sel ->
+                                        shareText(context, sel.text)
                                         pendingSelection = null
                                     },
-                                    onShareSelection = { txt ->
-                                        shareText(context, txt)
+                                    onDismissSelection = {
+                                        extractSelectionJob?.cancel()
+                                        isExtractingSelectionText = false
                                         pendingSelection = null
                                     },
-                                    onDismissSelection = { pendingSelection = null },
                                 )
                             }
                         }
@@ -1237,8 +1269,9 @@ private fun ReaderPageItem(
     onTextSelected: (PendingTextSelection) -> Unit,
     activeTextSelection: PendingTextSelection?,
     onApplySelectionMarkup: (PendingTextSelection, AnnotationType) -> Unit,
-    onCopySelection: (String) -> Unit,
-    onShareSelection: (String) -> Unit,
+    isExtractingSelectionText: Boolean = false,
+    onCopySelection: (PendingTextSelection) -> Unit,
+    onShareSelection: (PendingTextSelection) -> Unit,
     onDismissSelection: () -> Unit,
 ) {
     val dims = state.pageDimensions[pageIndex] ?: PageDimensions(595f, 842f)
@@ -1304,6 +1337,7 @@ private fun ReaderPageItem(
             onErasePath = viewModel::eraseAlongPath,
             onTextSelected = onTextSelected,
             onApplySelectionMarkup = onApplySelectionMarkup,
+            isExtractingSelectionText = isExtractingSelectionText,
             onCopySelection = onCopySelection,
             onShareSelection = onShareSelection,
             onDismissSelection = onDismissSelection,

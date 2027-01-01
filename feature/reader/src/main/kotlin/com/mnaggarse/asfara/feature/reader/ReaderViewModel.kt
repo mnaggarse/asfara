@@ -36,6 +36,9 @@ import com.mnaggarse.asfara.core.readerengine.OpenSessionResult
 import com.mnaggarse.asfara.core.readerengine.PdfDocumentSession
 import com.mnaggarse.asfara.core.readerengine.PdfEngineManager
 import com.mnaggarse.asfara.core.readerengine.di.ReaderIoScope
+import com.mnaggarse.asfara.core.readerengine.ocr.OcrParagraphJoiner
+import com.mnaggarse.asfara.core.readerengine.ocr.ScannedTextRecognizer
+import com.mnaggarse.asfara.core.readerengine.ocr.SelectionLineCropper
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -157,6 +160,7 @@ class ReaderViewModel @Inject constructor(
     private val libraryRepository: LibraryRepository,
     private val settingsRepository: SettingsRepository,
     private val pdfEngineManager: PdfEngineManager,
+    private val scannedTextRecognizer: ScannedTextRecognizer,
     @param:ReaderIoScope private val readerIoScope: CoroutineScope,
 ) : ViewModel() {
 
@@ -824,6 +828,57 @@ class ReaderViewModel @Inject constructor(
         activeThemeJob?.join()
         val s = session ?: return emptyList()
         return runSafelyOrNull { s.getScannedTextBoxes(pageIndex) }.orEmpty()
+    }
+
+    suspend fun extractSelectionText(
+        pageIndex: Int,
+        quadRects: List<NormalizedRect>,
+    ): Result<String> {
+        if (quadRects.isEmpty()) return Result.success("")
+        activeThemeJob?.join()
+        val s = session ?: return Result.failure(IllegalStateException("Reader session is closed"))
+        val paddedLines = SelectionLineCropper.computePaddedLineRegions(quadRects)
+        val union = SelectionLineCropper.unionRegion(paddedLines) ?: return Result.success("")
+        val dims = _uiState.value.pageDimensions[pageIndex] ?: PageDimensions(595f, 842f)
+        val minLineH = paddedLines.minOf { it.height }.coerceAtLeast(0.005f)
+        val targetH = ((union.height / minLineH) * 96f).roundToInt().coerceIn(96, 2600)
+        val aspect = (union.width * dims.widthPt) / (union.height * dims.heightPt).coerceAtLeast(1f)
+        val targetW = (targetH * aspect).roundToInt().coerceIn(64, 3200)
+
+        return try {
+            val unionBmp = s.renderDayPageRegion(pageIndex, union, targetW, targetH)
+                ?: return Result.failure(IllegalStateException("Failed to render OCR selection region"))
+            val crops = ArrayList<Bitmap>(paddedLines.size)
+            try {
+                val uW = union.width.coerceAtLeast(1e-4f)
+                val uH = union.height.coerceAtLeast(1e-4f)
+                for (r in paddedLines) {
+                    val cx = (((r.left - union.left) / uW) * unionBmp.width).roundToInt().coerceIn(0, unionBmp.width - 1)
+                    val cy = (((r.top - union.top) / uH) * unionBmp.height).roundToInt().coerceIn(0, unionBmp.height - 1)
+                    val cw = ((r.width / uW) * unionBmp.width).roundToInt().coerceIn(1, unionBmp.width - cx)
+                    val ch = ((r.height / uH) * unionBmp.height).roundToInt().coerceIn(1, unionBmp.height - cy)
+                    crops.add(Bitmap.createBitmap(unionBmp, cx, cy, cw, ch))
+                }
+                val lines = scannedTextRecognizer.recognizeLines(crops)
+                val allPageBoxes = runCatching { s.getScannedTextBoxes(pageIndex) }.getOrDefault(emptyList())
+                val joined = OcrParagraphJoiner.joinLines(
+                    lines = lines,
+                    quadRects = quadRects,
+                    allPageBoxes = allPageBoxes,
+                    defaultRtl = _uiState.value.readingDirection == ReadingDirection.RTL,
+                )
+                Result.success(joined)
+            } finally {
+                for (crop in crops) {
+                    if (crop !== unionBmp && !crop.isRecycled) crop.recycle()
+                }
+                if (!unionBmp.isRecycled) unionBmp.recycle()
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
     }
 
     fun onPageChanged(pageIndex: Int) {

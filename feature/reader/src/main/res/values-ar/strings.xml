@@ -13,6 +13,8 @@
     <string name="rdr_copy">نسخ</string>
     <string name="rdr_share">مشاركة</string>
     <string name="rdr_copied">تم نسخ النص</string>
+    <string name="rdr_ocr_empty">تعذّر العثور على نص واضح</string>
+    <string name="rdr_ocr_failed">تعذّر استخراج النص</string>
     <string name="rdr_saved_copy">تم حفظ نسخة جديدة</string>
     <string name="rdr_readonly_msg">الملف الأصلي للقراءة فقط</string>
     <string name="rdr_save_copy">حفظ نسخة</string>
