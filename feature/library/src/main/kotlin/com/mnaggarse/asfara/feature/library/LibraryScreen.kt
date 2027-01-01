@@ -13,10 +13,12 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -1300,38 +1302,44 @@ internal fun SelectionFloatingToolbar(
                 toolbarContainerColor = colorScheme.surfaceContainerHigh,
                 toolbarContentColor = colorScheme.onSurface,
             ),
-            floatingActionButton = {
+        ) {
+            AnimatedVisibility(
+                visible = canRename,
+                enter = expandHorizontally(motion.fastSpatialSpec()) +
+                    fadeIn(motion.fastEffectsSpec()) +
+                    scaleIn(motion.fastSpatialSpec(), initialScale = 0.8f),
+                exit = shrinkHorizontally(motion.fastSpatialSpec()) +
+                    fadeOut(motion.fastEffectsSpec()) +
+                    scaleOut(motion.fastSpatialSpec(), targetScale = 0.8f),
+            ) {
                 TooltipBox(
                     positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
-                    tooltip = { PlainTooltip { Text(collectionsLabel) } },
+                    tooltip = { PlainTooltip { Text(renameLabel) } },
                     state = rememberTooltipState(),
                 ) {
-                    FloatingToolbarDefaults.VibrantFloatingActionButton(
-                        onClick = onManageCollections,
-                        containerColor = colorScheme.primary,
-                        contentColor = colorScheme.onPrimary,
+                    IconButton(
+                        onClick = onRename,
+                        shapes = IconButtonDefaults.shapes(),
                     ) {
                         Icon(
-                            imageVector = AsfaraIcons.Folder,
-                            contentDescription = collectionsLabel,
+                            imageVector = AsfaraIcons.FreeText,
+                            contentDescription = renameLabel,
                         )
                     }
                 }
-            },
-        ) {
+            }
             TooltipBox(
                 positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
-                tooltip = { PlainTooltip { Text(renameLabel) } },
+                tooltip = { PlainTooltip { Text(collectionsLabel) } },
                 state = rememberTooltipState(),
             ) {
                 IconButton(
-                    onClick = onRename,
-                    enabled = canRename,
+                    onClick = onManageCollections,
                     shapes = IconButtonDefaults.shapes(),
                 ) {
                     Icon(
-                        imageVector = AsfaraIcons.FreeText,
-                        contentDescription = renameLabel,
+                        imageVector = AsfaraIcons.Folder,
+                        contentDescription = collectionsLabel,
                     )
                 }
             }
