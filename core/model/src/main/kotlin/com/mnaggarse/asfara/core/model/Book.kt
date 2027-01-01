@@ -35,6 +35,8 @@ data class Book(
     val author: String = "",
     val pageCount: Int = 0,
     val currentPage: Int = 0,
+    val scrollAnchorPage: Int? = null,
+    val scrollOffsetFraction: Float = 0f,
     val coverPath: String? = null,
     val fileSizeBytes: Long = 0L,
     val addedAtEpochMs: Long = 0L,
@@ -69,6 +71,9 @@ data class Book(
 
     val displayPageNumber: Int
         get() = if (pageCount <= 0) 0 else (currentPage + 1).coerceIn(1, pageCount)
+
+    val effectiveScrollAnchorPage: Int
+        get() = (scrollAnchorPage ?: currentPage).coerceAtLeast(0)
 }
 
 @Serializable

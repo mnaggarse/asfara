@@ -229,8 +229,9 @@ fun ReaderScreen(
         }
     }
 
-    // Flush unsaved edits when leaving foreground
+    // Flush unsaved edits and exact reading position when leaving foreground
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        viewModel.flushProgress()
         viewModel.flushSave()
     }
 
@@ -385,134 +386,160 @@ fun ReaderScreen(
                     }
 
                 if (state.scrollMode == PageScrollMode.VERTICAL_CONTINUOUS) {
-                    val listState = rememberLazyListState(initialFirstVisibleItemIndex = state.currentPage)
-                    val latestPageCount by rememberUpdatedState(state.pageCount)
-                    val latestDragging by rememberUpdatedState(isHandleDragging)
-                    var scrubJob by remember { mutableStateOf<Job?>(null) }
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val anchorPage = state.scrollAnchorPage.coerceIn(0, (state.pageCount - 1).coerceAtLeast(0))
+                        val anchorDims = state.pageDimensions[anchorPage] ?: PageDimensions(595f, 842f)
+                        val anchorCrop = state.effectiveCropRectForPage(anchorPage)
+                        val anchorHorizontalPadPx = if (anchorCrop.left > 0f || anchorCrop.right < 1f) {
+                            with(density) { 4.dp.toPx() }
+                        } else {
+                            0f
+                        }
+                        val anchorContentWidthPx = (constraints.maxWidth.toFloat() - 2f * anchorHorizontalPadPx).coerceAtLeast(1f)
+                        val anchorAspectRatio = computeEffectivePageAspectRatio(anchorDims, anchorCrop)
+                        val initialScrollOffsetPx = remember(anchorPage) {
+                            ((anchorContentWidthPx / anchorAspectRatio) * state.scrollOffsetFraction.coerceIn(0f, 1f))
+                                .roundToInt()
+                                .coerceAtLeast(0)
+                        }
+                        val listState = rememberLazyListState(
+                            initialFirstVisibleItemIndex = anchorPage,
+                            initialFirstVisibleItemScrollOffset = initialScrollOffsetPx,
+                        )
+                        val latestPageCount by rememberUpdatedState(state.pageCount)
+                        val latestDragging by rememberUpdatedState(isHandleDragging)
+                        var scrubJob by remember { mutableStateOf<Job?>(null) }
 
-                    DisposableEffect(listState) {
-                        scrubScrollCallback = { pageIdx ->
-                            scrubJob?.cancel()
-                            scrubJob = scope.launch {
-                                listState.scrollToItem(pageIdx)
+                        DisposableEffect(listState) {
+                            scrubScrollCallback = { pageIdx ->
+                                scrubJob?.cancel()
+                                scrubJob = scope.launch {
+                                    listState.scrollToItem(pageIdx)
+                                }
+                            }
+                            onDispose {
+                                scrubJob?.cancel()
+                                scrubScrollCallback = null
                             }
                         }
-                        onDispose {
-                            scrubJob?.cancel()
-                            scrubScrollCallback = null
-                        }
-                    }
-                    LaunchedEffect(listState) {
-                        snapshotFlow { findCenterPageIndex(listState, latestPageCount) }
-                            .distinctUntilChanged()
-                            .collect { centerPage ->
-                                if (!latestDragging) viewModel.onPageChanged(centerPage)
-                            }
-                    }
-                    LaunchedEffect(Unit) {
-                        viewModel.events.collect { ev ->
-                            if (ev is ReaderEvent.JumpToPage) {
-                                listState.scrollToItem(ev.pageIndex)
-                            }
-                        }
-                    }
-
-                    val twoFingerScrollModifier = if (state.activeTool != AnnotTool.NONE && zoomScale <= 1.05f) {
-                        Modifier.pointerInput(listState) {
-                            awaitEachGesture {
-                                var multiTouchActive = false
-                                var prevCentroidY: Float? = null
-                                try {
-                                    while (true) {
-                                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                                        val pressed = event.changes.filter { it.pressed }
-                                        if (pressed.isEmpty()) break
-                                        if (pressed.size >= 2) {
-                                            multiTouchActive = true
-                                            isTwoFingerPaging = true
-                                            val cy = pressed.map { it.position.y }.average().toFloat()
-                                            prevCentroidY?.let { prev ->
-                                                listState.dispatchRawDelta(-(cy - prev))
-                                            }
-                                            prevCentroidY = cy
-                                            event.changes.forEach { it.consume() }
-                                        } else if (multiTouchActive) {
-                                            prevCentroidY = null
-                                            event.changes.forEach { it.consume() }
-                                        } else {
-                                            prevCentroidY = null
-                                        }
+                        LaunchedEffect(listState) {
+                            snapshotFlow { findScrollSnapshot(listState, latestPageCount) }
+                                .distinctUntilChanged()
+                                .collect { snap ->
+                                    if (snap != null && !latestDragging) {
+                                        viewModel.onReadingPositionChanged(
+                                            pageIndex = snap.centerPage,
+                                            scrollAnchorPage = snap.anchorPage,
+                                            scrollOffsetFraction = snap.offsetFraction,
+                                        )
                                     }
-                                } finally {
-                                    if (multiTouchActive) isTwoFingerPaging = false
+                                }
+                        }
+                        LaunchedEffect(Unit) {
+                            viewModel.events.collect { ev ->
+                                if (ev is ReaderEvent.JumpToPage) {
+                                    listState.scrollToItem(ev.pageIndex)
                                 }
                             }
                         }
-                    } else {
-                        Modifier
-                    }
 
-                    LazyColumn(
-                        state = listState,
-                        userScrollEnabled = zoomScale <= 1.05f && state.activeTool == AnnotTool.NONE && state.selectedAnnotation == null && !isHandleDragging,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(
-                            top = contentTopPadding,
-                            bottom = contentBottomPadding,
-                        ),
-                        modifier = pageZoomModifier.then(twoFingerScrollModifier),
-                    ) {
-                        items(state.pageCount, key = { it }) { pageIdx ->
-                            ReaderPageItem(
-                                pageIndex = pageIdx,
-                                state = state,
-                                viewModel = viewModel,
-                                viewportZoomProvider = viewportZoomProvider,
-                                viewportCoordsProvider = viewportCoordsProvider,
-                                inlineEditAnnotObjNum = inlineFreeTextSession?.takeIf { it.pageIndex == pageIdx }?.existing?.objNum,
-                                isTwoFingerPaging = isTwoFingerPaging,
-                                onTapPlaceNote = { p, pt -> pendingNotePlacement = p to pt },
-                                onTapPlaceFreeText = { p, pt ->
-                                    inlineFreeTextSession = InlineFreeTextSession(
-                                        pageIndex = p,
-                                        existing = null,
-                                        rect = NormalizedRect(
-                                            left = pt.x.coerceIn(0.02f, 0.72f),
-                                            top = pt.y.coerceIn(0.02f, 0.88f),
-                                            right = (pt.x + 0.36f).coerceAtMost(0.98f),
-                                            bottom = (pt.y + 0.08f).coerceAtMost(0.98f),
-                                        ),
-                                        initialText = "",
-                                        initialStyle = state.annotationPrefs.styleFor(AnnotTool.FREE_TEXT),
-                                    )
-                                },
-                                onTextSelected = { pendingSelection = it },
-                                activeTextSelection = pendingSelection?.takeIf { it.pageIndex == pageIdx },
-                                onApplySelectionMarkup = { sel, type ->
-                                    val tool = when (type) {
-                                        AnnotationType.HIGHLIGHT -> AnnotTool.HIGHLIGHT
-                                        AnnotationType.UNDERLINE -> AnnotTool.UNDERLINE
-                                        AnnotationType.STRIKEOUT -> AnnotTool.STRIKEOUT
-                                        AnnotationType.SQUIGGLY -> AnnotTool.SQUIGGLY
-                                        else -> AnnotTool.HIGHLIGHT
+                        val twoFingerScrollModifier = if (state.activeTool != AnnotTool.NONE && zoomScale <= 1.05f) {
+                            Modifier.pointerInput(listState) {
+                                awaitEachGesture {
+                                    var multiTouchActive = false
+                                    var prevCentroidY: Float? = null
+                                    try {
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            val pressed = event.changes.filter { it.pressed }
+                                            if (pressed.isEmpty()) break
+                                            if (pressed.size >= 2) {
+                                                multiTouchActive = true
+                                                isTwoFingerPaging = true
+                                                val cy = pressed.map { it.position.y }.average().toFloat()
+                                                prevCentroidY?.let { prev ->
+                                                    listState.dispatchRawDelta(-(cy - prev))
+                                                }
+                                                prevCentroidY = cy
+                                                event.changes.forEach { it.consume() }
+                                            } else if (multiTouchActive) {
+                                                prevCentroidY = null
+                                                event.changes.forEach { it.consume() }
+                                            } else {
+                                                prevCentroidY = null
+                                            }
+                                        }
+                                    } finally {
+                                        if (multiTouchActive) isTwoFingerPaging = false
                                     }
-                                    viewModel.createAnnotation(
-                                        sel.pageIndex, type, sel.bounds, sel.text, sel.quadRects,
-                                        style = state.annotationPrefs.styleFor(tool),
-                                    )
-                                    pendingSelection = null
-                                },
-                                onCopySelection = { txt ->
-                                    copyText(context, txt)
-                                    scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.rdr_copied)) }
-                                    pendingSelection = null
-                                },
-                                onShareSelection = { txt ->
-                                    shareText(context, txt)
-                                    pendingSelection = null
-                                },
-                                onDismissSelection = { pendingSelection = null },
-                            )
+                                }
+                            }
+                        } else {
+                            Modifier
+                        }
+
+                        LazyColumn(
+                            state = listState,
+                            userScrollEnabled = zoomScale <= 1.05f && state.activeTool == AnnotTool.NONE && state.selectedAnnotation == null && !isHandleDragging,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(
+                                top = contentTopPadding,
+                                bottom = contentBottomPadding,
+                            ),
+                            modifier = pageZoomModifier.then(twoFingerScrollModifier),
+                        ) {
+                            items(state.pageCount, key = { it }) { pageIdx ->
+                                ReaderPageItem(
+                                    pageIndex = pageIdx,
+                                    state = state,
+                                    viewModel = viewModel,
+                                    viewportZoomProvider = viewportZoomProvider,
+                                    viewportCoordsProvider = viewportCoordsProvider,
+                                    inlineEditAnnotObjNum = inlineFreeTextSession?.takeIf { it.pageIndex == pageIdx }?.existing?.objNum,
+                                    isTwoFingerPaging = isTwoFingerPaging,
+                                    onTapPlaceNote = { p, pt -> pendingNotePlacement = p to pt },
+                                    onTapPlaceFreeText = { p, pt ->
+                                        inlineFreeTextSession = InlineFreeTextSession(
+                                            pageIndex = p,
+                                            existing = null,
+                                            rect = NormalizedRect(
+                                                left = pt.x.coerceIn(0.02f, 0.72f),
+                                                top = pt.y.coerceIn(0.02f, 0.88f),
+                                                right = (pt.x + 0.36f).coerceAtMost(0.98f),
+                                                bottom = (pt.y + 0.08f).coerceAtMost(0.98f),
+                                            ),
+                                            initialText = "",
+                                            initialStyle = state.annotationPrefs.styleFor(AnnotTool.FREE_TEXT),
+                                        )
+                                    },
+                                    onTextSelected = { pendingSelection = it },
+                                    activeTextSelection = pendingSelection?.takeIf { it.pageIndex == pageIdx },
+                                    onApplySelectionMarkup = { sel, type ->
+                                        val tool = when (type) {
+                                            AnnotationType.HIGHLIGHT -> AnnotTool.HIGHLIGHT
+                                            AnnotationType.UNDERLINE -> AnnotTool.UNDERLINE
+                                            AnnotationType.STRIKEOUT -> AnnotTool.STRIKEOUT
+                                            AnnotationType.SQUIGGLY -> AnnotTool.SQUIGGLY
+                                            else -> AnnotTool.HIGHLIGHT
+                                        }
+                                        viewModel.createAnnotation(
+                                            sel.pageIndex, type, sel.bounds, sel.text, sel.quadRects,
+                                            style = state.annotationPrefs.styleFor(tool),
+                                        )
+                                        pendingSelection = null
+                                    },
+                                    onCopySelection = { txt ->
+                                        copyText(context, txt)
+                                        scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.rdr_copied)) }
+                                        pendingSelection = null
+                                    },
+                                    onShareSelection = { txt ->
+                                        shareText(context, txt)
+                                        pendingSelection = null
+                                    },
+                                    onDismissSelection = { pendingSelection = null },
+                                )
+                            }
                         }
                     }
                 } else {
@@ -734,6 +761,7 @@ fun ReaderScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 IconButton(onClick = {
+                                    viewModel.flushProgress()
                                     viewModel.flushSave()
                                     onBack()
                                 }, shapes = IconButtonDefaults.shapes()) {
@@ -1232,6 +1260,40 @@ private fun SaveStatusCaption(
             overflow = TextOverflow.Ellipsis,
         )
     }
+}
+
+private data class ScrollSnapshot(
+    val centerPage: Int,
+    val anchorPage: Int,
+    val offsetFraction: Float,
+)
+
+private fun findScrollSnapshot(listState: LazyListState, pageCount: Int): ScrollSnapshot? {
+    val layoutInfo = listState.layoutInfo
+    val items = layoutInfo.visibleItemsInfo
+    if (items.isEmpty() || pageCount <= 0) return null
+
+    val centerPage = findCenterPageIndex(listState, pageCount)
+    val firstIndex = listState.firstVisibleItemIndex
+    val firstOffset = listState.firstVisibleItemScrollOffset
+    val firstItem = items.firstOrNull { it.index == firstIndex } ?: items.first()
+    val anchorItem = if (firstItem.size > 0 && firstOffset >= firstItem.size) {
+        items.firstOrNull { it.index == firstItem.index + 1 }
+    } else {
+        firstItem
+    }
+    val anchorPage = (anchorItem?.index ?: firstIndex).coerceIn(0, pageCount - 1)
+    val rawFraction = if (anchorItem != null && anchorItem.size > 0 && anchorItem.index == firstItem.index) {
+        firstOffset.toFloat() / anchorItem.size.toFloat()
+    } else {
+        0f
+    }
+    val quantizedFraction = (rawFraction.coerceIn(0f, 1f) * 1000f).roundToInt() / 1000f
+    return ScrollSnapshot(
+        centerPage = centerPage,
+        anchorPage = anchorPage,
+        offsetFraction = quantizedFraction,
+    )
 }
 
 private fun findCenterPageIndex(listState: LazyListState, pageCount: Int): Int {

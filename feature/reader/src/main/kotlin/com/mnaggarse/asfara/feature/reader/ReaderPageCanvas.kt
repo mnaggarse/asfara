@@ -87,6 +87,15 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+internal fun computeEffectivePageAspectRatio(
+    dims: PageDimensions,
+    cropRect: NormalizedRect,
+): Float {
+    val w = (dims.widthPt * cropRect.width).coerceAtLeast(1f)
+    val h = (dims.heightPt * cropRect.height).coerceAtLeast(1f)
+    return (w / h).coerceIn(0.3f, 3.5f)
+}
+
 data class PendingTextSelection(
     val pageIndex: Int,
     val text: String,
@@ -188,9 +197,7 @@ fun ReaderPageView(
     val eraserTrailColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f)
 
     val effectiveRatio = remember(dims, cropRect) {
-        val w = (dims.widthPt * cropRect.width).coerceAtLeast(1f)
-        val h = (dims.heightPt * cropRect.height).coerceAtLeast(1f)
-        (w / h).coerceIn(0.3f, 3.5f)
+        computeEffectivePageAspectRatio(dims, cropRect)
     }
 
     val liveInkPoints = remember(pageIndex) { mutableStateListOf<NormalizedPoint>() }

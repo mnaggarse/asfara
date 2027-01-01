@@ -22,6 +22,8 @@ data class BookEntity(
     val author: String = "",
     val pageCount: Int = 0,
     val currentPage: Int = 0,
+    val scrollAnchorPage: Int? = null,
+    val scrollOffsetFraction: Float = 0f,
     val coverPath: String? = null,
     val fileSizeBytes: Long = 0L,
     // Legacy column retained for Room schema v1 compatibility (favorites feature removed).
@@ -102,6 +104,8 @@ fun BookEntity.toDomain(collectionIds: List<Long> = emptyList()): Book = Book(
     author = author,
     pageCount = pageCount,
     currentPage = currentPage,
+    scrollAnchorPage = scrollAnchorPage,
+    scrollOffsetFraction = scrollOffsetFraction,
     coverPath = coverPath,
     fileSizeBytes = fileSizeBytes,
     addedAtEpochMs = addedAtEpochMs,

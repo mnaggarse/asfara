@@ -33,8 +33,17 @@ interface BookDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertBook(book: BookEntity): Long
 
-    @Query("UPDATE books SET currentPage = :page, lastOpenedAtEpochMs = :timestamp WHERE id = :bookId")
-    suspend fun updateProgress(bookId: Long, page: Int, timestamp: Long)
+    @Query(
+        "UPDATE books SET currentPage = :page, scrollAnchorPage = :scrollAnchorPage, " +
+            "scrollOffsetFraction = :scrollOffsetFraction, lastOpenedAtEpochMs = :timestamp WHERE id = :bookId",
+    )
+    suspend fun updateProgress(
+        bookId: Long,
+        page: Int,
+        scrollAnchorPage: Int,
+        scrollOffsetFraction: Float,
+        timestamp: Long,
+    )
 
     @Query("UPDATE books SET pageCount = :pageCount, title = :title, author = :author, coverPath = :coverPath WHERE id = :bookId")
     suspend fun updateMetadata(bookId: Long, pageCount: Int, title: String, author: String, coverPath: String?)

@@ -48,7 +48,12 @@ interface LibraryRepository {
         coverPath: String?,
         fileSizeBytes: Long,
     ): Long
-    suspend fun updateProgress(bookId: Long, pageIndex: Int)
+    suspend fun updateProgress(
+        bookId: Long,
+        pageIndex: Int,
+        scrollAnchorPage: Int = pageIndex,
+        scrollOffsetFraction: Float = 0f,
+    )
     suspend fun updateCoverPath(bookId: Long, coverPath: String?)
     suspend fun renameBook(bookId: Long, newTitle: String)
     suspend fun updatePagingPrefs(bookId: Long, scrollMode: PageScrollMode?, direction: ReadingDirection?)
@@ -139,8 +144,19 @@ class RoomLibraryRepository @Inject constructor(
         }
     }
 
-    override suspend fun updateProgress(bookId: Long, pageIndex: Int) {
-        bookDao.updateProgress(bookId, pageIndex.coerceAtLeast(0), System.currentTimeMillis())
+    override suspend fun updateProgress(
+        bookId: Long,
+        pageIndex: Int,
+        scrollAnchorPage: Int,
+        scrollOffsetFraction: Float,
+    ) {
+        bookDao.updateProgress(
+            bookId = bookId,
+            page = pageIndex.coerceAtLeast(0),
+            scrollAnchorPage = scrollAnchorPage.coerceAtLeast(0),
+            scrollOffsetFraction = scrollOffsetFraction.coerceIn(0f, 1f),
+            timestamp = System.currentTimeMillis(),
+        )
     }
 
     override suspend fun updateCoverPath(bookId: Long, coverPath: String?) = withContext(Dispatchers.IO) {

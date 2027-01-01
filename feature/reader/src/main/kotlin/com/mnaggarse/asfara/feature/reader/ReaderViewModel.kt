@@ -55,6 +55,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 import javax.inject.Inject
+import kotlin.math.roundToInt
 
 sealed interface SaveStatus {
     data object Idle : SaveStatus
@@ -94,6 +95,8 @@ data class ReaderUiState(
     val book: Book? = null,
     val pageCount: Int = 0,
     val currentPage: Int = 0,
+    val scrollAnchorPage: Int = 0,
+    val scrollOffsetFraction: Float = 0f,
     val pageDimensions: Map<Int, PageDimensions> = emptyMap(),
     val smartCrops: Map<Int, NormalizedRect> = emptyMap(),
     val scrollMode: PageScrollMode = PageScrollMode.VERTICAL_CONTINUOUS,
@@ -171,8 +174,14 @@ class ReaderViewModel @Inject constructor(
     private var prefetchJob: Job? = null
     private var coverRefreshJob: Job? = null
     private var activeThemeJob: Job? = null
+    private data class SavedReadingPosition(
+        val page: Int,
+        val anchorPage: Int,
+        val offsetFraction: Float,
+    )
+
     private var progressSaveJob: Job? = null
-    private var pendingProgressPage: Int? = null
+    private var pendingProgress: SavedReadingPosition? = null
     private val saveMutex = Mutex()
     @Volatile private var dirtyVersion: Long = 0L
     @Volatile private var savedVersion: Long = 0L
@@ -276,6 +285,8 @@ class ReaderViewModel @Inject constructor(
                 error = ReaderError.None,
                 book = book,
                 currentPage = book.currentPage.coerceAtLeast(0),
+                scrollAnchorPage = book.effectiveScrollAnchorPage,
+                scrollOffsetFraction = book.scrollOffsetFraction.coerceIn(0f, 1f),
                 scrollMode = scrollMode,
                 readingDirection = direction,
                 cropSettings = crop,
@@ -292,16 +303,31 @@ class ReaderViewModel @Inject constructor(
                 session = result.session
                 result.session.setThemeConfig(theme)
                 val count = result.session.pageCount
-                val initialPage = book.currentPage.coerceIn(0, (count - 1).coerceAtLeast(0))
-                val initialDims = runSafelyOrNull {
-                    result.session.getPageDimensions(initialPage)
-                } ?: PageDimensions(595f, 842f)
-                val initialSmartCrops = if (crop.autoCrop) {
-                    val smart = runSafelyOrNull { result.session.computeSmartCrop(initialPage) }
-                    if (smart == null) failedSmartCropPages.add(initialPage)
-                    mapOf(initialPage to (smart ?: fullPageRect))
+                val maxIndex = (count - 1).coerceAtLeast(0)
+                val initialPage = book.currentPage.coerceIn(0, maxIndex)
+                val rawAnchorPage = book.effectiveScrollAnchorPage
+                val initialAnchorPage = rawAnchorPage.coerceIn(0, maxIndex)
+                val initialOffsetFraction = if (rawAnchorPage in 0 until count) {
+                    book.scrollOffsetFraction.coerceIn(0f, 1f)
                 } else {
-                    emptyMap()
+                    0f
+                }
+                val pagesToPreload = if (initialAnchorPage != initialPage) {
+                    listOf(initialPage, initialAnchorPage)
+                } else {
+                    listOf(initialPage)
+                }
+                val initialDims = mutableMapOf<Int, PageDimensions>()
+                val initialSmartCrops = mutableMapOf<Int, NormalizedRect>()
+                for (page in pagesToPreload) {
+                    initialDims[page] = runSafelyOrNull {
+                        result.session.getPageDimensions(page)
+                    } ?: PageDimensions(595f, 842f)
+                    if (crop.autoCrop) {
+                        val smart = runSafelyOrNull { result.session.computeSmartCrop(page) }
+                        if (smart == null) failedSmartCropPages.add(page)
+                        initialSmartCrops[page] = smart ?: fullPageRect
+                    }
                 }
 
                 _uiState.update {
@@ -311,11 +337,18 @@ class ReaderViewModel @Inject constructor(
                         wrongPassword = false,
                         pageCount = count,
                         currentPage = initialPage,
-                        pageDimensions = mapOf(initialPage to initialDims),
+                        scrollAnchorPage = initialAnchorPage,
+                        scrollOffsetFraction = initialOffsetFraction,
+                        pageDimensions = initialDims,
                         smartCrops = initialSmartCrops,
                     )
                 }
-                libraryRepository.updateProgress(bookId, initialPage)
+                libraryRepository.updateProgress(
+                    bookId = bookId,
+                    pageIndex = initialPage,
+                    scrollAnchorPage = initialAnchorPage,
+                    scrollOffsetFraction = initialOffsetFraction,
+                )
                 loadOutlineAndAnnotations()
                 prefetchAround(initialPage)
             }
@@ -518,25 +551,69 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun onPageChanged(pageIndex: Int) {
+        onReadingPositionChanged(
+            pageIndex = pageIndex,
+            scrollAnchorPage = pageIndex,
+            scrollOffsetFraction = 0f,
+        )
+    }
+
+    fun onReadingPositionChanged(
+        pageIndex: Int,
+        scrollAnchorPage: Int,
+        scrollOffsetFraction: Float,
+    ) {
         val state = _uiState.value
-        val clamped = pageIndex.coerceIn(0, (state.pageCount - 1).coerceAtLeast(0))
-        if (clamped == state.currentPage) return
-        _uiState.update { it.copy(currentPage = clamped, selectedAnnotation = null, hiddenAnnotObjNum = null) }
-        cleanBitmapEntry = null
-        prefetchAround(clamped)
-        pendingProgressPage = clamped
+        if (state.pageCount <= 0) return
+        val maxIndex = state.pageCount - 1
+        val clampedPage = pageIndex.coerceIn(0, maxIndex)
+        val clampedAnchor = scrollAnchorPage.coerceIn(0, maxIndex)
+        val clampedOffset = (scrollOffsetFraction.coerceIn(0f, 1f) * 1000f).roundToInt() / 1000f
+        val pageChanged = clampedPage != state.currentPage
+        val scrollChanged = clampedAnchor != state.scrollAnchorPage || clampedOffset != state.scrollOffsetFraction
+        if (!pageChanged && !scrollChanged) return
+
+        _uiState.update {
+            it.copy(
+                currentPage = clampedPage,
+                scrollAnchorPage = clampedAnchor,
+                scrollOffsetFraction = clampedOffset,
+                selectedAnnotation = if (pageChanged) null else it.selectedAnnotation,
+                hiddenAnnotObjNum = if (pageChanged) null else it.hiddenAnnotObjNum,
+            )
+        }
+        if (pageChanged) {
+            cleanBitmapEntry = null
+            prefetchAround(clampedPage)
+        }
+        pendingProgress = SavedReadingPosition(clampedPage, clampedAnchor, clampedOffset)
         progressSaveJob?.cancel()
         progressSaveJob = viewModelScope.launch {
             delay(350)
-            val pageToPersist = pendingProgressPage ?: return@launch
-            pendingProgressPage = null
-            libraryRepository.updateProgress(bookId, pageToPersist)
+            flushProgress()
+        }
+    }
+
+    fun flushProgress() {
+        val position = pendingProgress ?: return
+        pendingProgress = null
+        progressSaveJob?.cancel()
+        if (bookId <= 0L) return
+        readerIoScope.launch {
+            runCatching {
+                libraryRepository.updateProgress(
+                    bookId = bookId,
+                    pageIndex = position.page,
+                    scrollAnchorPage = position.anchorPage,
+                    scrollOffsetFraction = position.offsetFraction,
+                )
+            }
         }
     }
 
     fun jumpToPage(pageIndex: Int) {
         val clamped = pageIndex.coerceIn(0, (_uiState.value.pageCount - 1).coerceAtLeast(0))
-        onPageChanged(clamped)
+        onReadingPositionChanged(clamped, clamped, 0f)
         _events.tryEmit(ReaderEvent.JumpToPage(clamped))
     }
 
@@ -1605,15 +1682,22 @@ class ReaderViewModel @Inject constructor(
         bitmapCache.evictAll()
         cleanBitmapEntry = null
 
-        val lastPage = pendingProgressPage
-        pendingProgressPage = null
+        val lastPosition = pendingProgress
+        pendingProgress = null
         val closingSession = session
         session = null
         val shouldFlush = hasUnsavedChanges && !_uiState.value.annotateMode
 
         readerIoScope.launch {
-            if (lastPage != null && bookId > 0L) {
-                runCatching { libraryRepository.updateProgress(bookId, lastPage) }
+            if (lastPosition != null && bookId > 0L) {
+                runCatching {
+                    libraryRepository.updateProgress(
+                        bookId = bookId,
+                        pageIndex = lastPosition.page,
+                        scrollAnchorPage = lastPosition.anchorPage,
+                        scrollOffsetFraction = lastPosition.offsetFraction,
+                    )
+                }
             }
             if (closingSession != null) {
                 saveMutex.withLock {

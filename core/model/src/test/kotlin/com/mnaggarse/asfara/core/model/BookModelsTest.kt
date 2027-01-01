@@ -26,6 +26,19 @@ class BookModelsTest {
     }
 
     @Test
+    fun bookEffectiveScrollAnchorPage_defaultsToCurrentPage() {
+        val legacy = Book(uri = "content://a", title = "A", pageCount = 50, currentPage = 12)
+        assertEquals(12, legacy.effectiveScrollAnchorPage)
+
+        val exact = legacy.copy(scrollAnchorPage = 11, scrollOffsetFraction = 0.65f)
+        assertEquals(11, exact.effectiveScrollAnchorPage)
+        assertEquals(0.65f, exact.scrollOffsetFraction, 0.0001f)
+
+        val negative = legacy.copy(scrollAnchorPage = -3)
+        assertEquals(0, negative.effectiveScrollAnchorPage)
+    }
+
+    @Test
     fun cropSettings_safeRectClampsExcessiveMargins() {
         val crop = CropSettings(left = 0.6f, top = 0.1f, right = 0.6f, bottom = 0.1f)
         val rect = crop.safeRect
