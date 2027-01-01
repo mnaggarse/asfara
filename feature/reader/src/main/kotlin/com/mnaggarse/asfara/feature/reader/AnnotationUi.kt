@@ -371,7 +371,10 @@ fun TextSelectionActionPopup(
     Popup(
         popupPositionProvider = provider,
         onDismissRequest = onDismiss,
-        properties = PopupProperties(focusable = false),
+        properties = PopupProperties(
+            focusable = false,
+            dismissOnClickOutside = false,
+        ),
     ) {
         Surface(
             shape = RoundedCornerShape(50),
@@ -382,48 +385,45 @@ fun TextSelectionActionPopup(
             Row(
                 modifier = Modifier
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(0.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = { onApplyMarkup(AnnotationType.HIGHLIGHT) }, modifier = Modifier.size(44.dp)) {
-                    Icon(AsfaraIcons.Highlight, contentDescription = stringResource(R.string.rdr_tool_highlight), modifier = Modifier.size(19.dp))
+                IconButton(onClick = { onApplyMarkup(AnnotationType.HIGHLIGHT) }, modifier = Modifier.size(48.dp)) {
+                    Icon(AsfaraIcons.Highlight, contentDescription = stringResource(R.string.rdr_tool_highlight), modifier = Modifier.size(22.dp))
                 }
-                IconButton(onClick = { onApplyMarkup(AnnotationType.UNDERLINE) }, modifier = Modifier.size(44.dp)) {
-                    Icon(AsfaraIcons.Underline, contentDescription = stringResource(R.string.rdr_tool_underline), modifier = Modifier.size(19.dp))
+                IconButton(onClick = { onApplyMarkup(AnnotationType.UNDERLINE) }, modifier = Modifier.size(48.dp)) {
+                    Icon(AsfaraIcons.Underline, contentDescription = stringResource(R.string.rdr_tool_underline), modifier = Modifier.size(22.dp))
                 }
-                IconButton(onClick = { onApplyMarkup(AnnotationType.STRIKEOUT) }, modifier = Modifier.size(44.dp)) {
-                    Icon(AsfaraIcons.StrikeOut, contentDescription = stringResource(R.string.rdr_tool_strikeout), modifier = Modifier.size(19.dp))
+                IconButton(onClick = { onApplyMarkup(AnnotationType.STRIKEOUT) }, modifier = Modifier.size(48.dp)) {
+                    Icon(AsfaraIcons.StrikeOut, contentDescription = stringResource(R.string.rdr_tool_strikeout), modifier = Modifier.size(22.dp))
                 }
-                IconButton(onClick = { onApplyMarkup(AnnotationType.SQUIGGLY) }, modifier = Modifier.size(44.dp)) {
-                    Icon(AsfaraIcons.Squiggly, contentDescription = stringResource(R.string.rdr_tool_squiggly), modifier = Modifier.size(19.dp))
+                IconButton(onClick = { onApplyMarkup(AnnotationType.SQUIGGLY) }, modifier = Modifier.size(48.dp)) {
+                    Icon(AsfaraIcons.Squiggly, contentDescription = stringResource(R.string.rdr_tool_squiggly), modifier = Modifier.size(22.dp))
                 }
                 if (showCopyAction || showShareAction) {
-                    VerticalDivider(modifier = Modifier.height(22.dp).padding(horizontal = 2.dp))
+                    VerticalDivider(modifier = Modifier.height(24.dp).padding(horizontal = 4.dp))
                 }
                 if (showCopyAction) {
                     IconButton(
                         onClick = onCopy,
                         enabled = !isExtractingText,
-                        modifier = Modifier.size(44.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         if (isExtractingText) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(20.dp),
                                 strokeWidth = 2.dp,
                             )
                         } else {
-                            Icon(AsfaraIcons.Copy, contentDescription = stringResource(R.string.rdr_copy), modifier = Modifier.size(19.dp))
+                            Icon(AsfaraIcons.Copy, contentDescription = stringResource(R.string.rdr_copy), modifier = Modifier.size(22.dp))
                         }
                     }
                 }
                 if (showShareAction) {
-                    IconButton(onClick = onShare, modifier = Modifier.size(44.dp)) {
-                        Icon(AsfaraIcons.Share, contentDescription = stringResource(R.string.rdr_share), modifier = Modifier.size(19.dp))
+                    IconButton(onClick = onShare, modifier = Modifier.size(48.dp)) {
+                        Icon(AsfaraIcons.Share, contentDescription = stringResource(R.string.rdr_share), modifier = Modifier.size(22.dp))
                     }
-                }
-                IconButton(onClick = onDismiss, modifier = Modifier.size(44.dp)) {
-                    Icon(AsfaraIcons.Close, contentDescription = stringResource(R.string.rdr_cancel), modifier = Modifier.size(19.dp))
                 }
             }
         }

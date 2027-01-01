@@ -27,8 +27,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
@@ -105,6 +107,10 @@ data class PendingTextSelection(
     val endIndex: Int = -1,
     val startHandle: NormalizedPoint? = null,
     val endHandle: NormalizedPoint? = null,
+    val startHandleTopY: Float? = null,
+    val endHandleTopY: Float? = null,
+    val startHandleExtendRight: Boolean = false,
+    val endHandleExtendRight: Boolean = true,
     val isVisualOnly: Boolean = false,
 )
 
@@ -200,6 +206,7 @@ fun ReaderPageView(
     val textMeasurer = rememberTextMeasurer()
     val freeTextLayoutCache = remember { HashMap<String, TextLayoutResult>() }
     val reusableStrokePath = remember { Path() }
+    val reusableHandlePath = remember { Path() }
     val primaryColor = MaterialTheme.colorScheme.primary
     val handleFill = MaterialTheme.colorScheme.surfaceContainerLowest
     val eraserTrailColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f)
@@ -513,9 +520,9 @@ fun ReaderPageView(
         val overlayModifier = Modifier
             .fillMaxSize()
             .pointerInput(pageIndex, cropRect) {
-                val handleTolPx = with(density) { 40.dp.toPx() }
-                val bulbOffsetY = with(density) { 10.dp.toPx() }
-                val lineHalfLiftPx = with(density) { 8.dp.toPx() }
+                val handleTolDp = 36.dp
+                val bulbOffsetDp = 8.dp
+                val lineHalfLiftDp = 8.dp
 
                 awaitEachGesture {
                     // Intercept on Initial pass so handles beat detectTapGestures, long-press, scroll, and pager.
@@ -525,23 +532,30 @@ fun ReaderPageView(
                     val sh = sel.startHandle ?: return@awaitEachGesture
                     val eh = sel.endHandle ?: return@awaitEachGesture
                     val c = latestCrop
+                    val invScale = 1f / viewportZoomProvider().scale.coerceIn(1f, 4f)
+                    val handleTolPx = with(density) { handleTolDp.toPx() } * invScale
+                    val bulbOffsetPx = with(density) { bulbOffsetDp.toPx() } * invScale
+                    val lineHalfLiftPx = with(density) { lineHalfLiftDp.toPx() } * invScale
 
                     fun anchorPx(p: NormalizedPoint) = Offset(
                         ((p.x - c.left) / c.width) * size.width,
                         ((p.y - c.top) / c.height) * size.height,
                     )
 
-                    fun handleDist(anchor: NormalizedPoint): Float {
+                    fun handleDist(anchor: NormalizedPoint, extendRight: Boolean): Float {
                         val aPx = anchorPx(anchor)
-                        val bPx = Offset(aPx.x, aPx.y + bulbOffsetY)
+                        val bPx = Offset(
+                            aPx.x + if (extendRight) bulbOffsetPx else -bulbOffsetPx,
+                            aPx.y + bulbOffsetPx,
+                        )
                         return min(
                             hypot(down.position.x - aPx.x, down.position.y - aPx.y),
                             hypot(down.position.x - bPx.x, down.position.y - bPx.y),
                         )
                     }
 
-                    val dStart = handleDist(sh)
-                    val dEnd = handleDist(eh)
+                    val dStart = handleDist(sh, sel.startHandleExtendRight)
+                    val dEnd = handleDist(eh, sel.endHandleExtendRight)
                     val draggingStart = when {
                         dStart <= handleTolPx && dStart <= dEnd -> true
                         dEnd <= handleTolPx -> false
@@ -1112,22 +1126,58 @@ fun ReaderPageView(
                 }
             }
             if (activeTool == AnnotTool.NONE && activeTextSelection != null) {
-                val stemW = 2.dp.toPx()
-                val bulbR = 7.5.dp.toPx()
-                val bulbDrop = 10.dp.toPx()
-                val ringW = 1.5.dp.toPx()
-                listOfNotNull(activeTextSelection.startHandle, activeTextSelection.endHandle).forEach { hp ->
+                val invScale = 1f / viewportZoomProvider().scale.coerceIn(1f, 4f)
+                val handleSize = 16.dp.toPx() * invScale
+                val cornerR = CornerRadius(handleSize * 0.5f, handleSize * 0.5f)
+                val caretW = 2.dp.toPx() * invScale
+                val haloStroke = Stroke(width = 2.5.dp.toPx() * invScale, join = StrokeJoin.Round)
+
+                fun drawTeardropHandle(hp: NormalizedPoint, topY: Float?, extendRight: Boolean) {
                     val anchor = toCanvas(hp.x, hp.y)
-                    val bulbCenter = Offset(anchor.x, anchor.y + bulbDrop)
-                    drawLine(
-                        color = primaryColor,
-                        start = Offset(anchor.x, anchor.y - 2.dp.toPx()),
-                        end = Offset(anchor.x, bulbCenter.y - bulbR + 1.dp.toPx()),
-                        strokeWidth = stemW,
-                        cap = StrokeCap.Round,
-                    )
-                    drawCircle(color = handleFill, radius = bulbR + ringW, center = bulbCenter)
-                    drawCircle(color = primaryColor, radius = bulbR, center = bulbCenter)
+                    if (topY != null) {
+                        val topPx = toCanvas(hp.x, topY).y
+                        drawLine(
+                            color = primaryColor,
+                            start = Offset(anchor.x, topPx),
+                            end = Offset(anchor.x, anchor.y),
+                            strokeWidth = caretW,
+                            cap = StrokeCap.Butt,
+                        )
+                    }
+                    reusableHandlePath.reset()
+                    val roundRect = if (extendRight) {
+                        RoundRect(
+                            left = anchor.x,
+                            top = anchor.y,
+                            right = anchor.x + handleSize,
+                            bottom = anchor.y + handleSize,
+                            topLeftCornerRadius = CornerRadius.Zero,
+                            topRightCornerRadius = cornerR,
+                            bottomRightCornerRadius = cornerR,
+                            bottomLeftCornerRadius = cornerR,
+                        )
+                    } else {
+                        RoundRect(
+                            left = anchor.x - handleSize,
+                            top = anchor.y,
+                            right = anchor.x,
+                            bottom = anchor.y + handleSize,
+                            topLeftCornerRadius = cornerR,
+                            topRightCornerRadius = CornerRadius.Zero,
+                            bottomRightCornerRadius = cornerR,
+                            bottomLeftCornerRadius = cornerR,
+                        )
+                    }
+                    reusableHandlePath.addRoundRect(roundRect)
+                    drawPath(path = reusableHandlePath, color = handleFill, style = haloStroke)
+                    drawPath(path = reusableHandlePath, color = primaryColor)
+                }
+
+                activeTextSelection.startHandle?.let { hp ->
+                    drawTeardropHandle(hp, activeTextSelection.startHandleTopY, activeTextSelection.startHandleExtendRight)
+                }
+                activeTextSelection.endHandle?.let { hp ->
+                    drawTeardropHandle(hp, activeTextSelection.endHandleTopY, activeTextSelection.endHandleExtendRight)
                 }
             }
 
@@ -1714,13 +1764,15 @@ private fun buildPendingSelection(
     val firstRtl = if (isVisualOnly) isRtlBook else isLineRtl(boxes, firstNonNl)
     val lastRtl = if (isVisualOnly) isRtlBook else isLineRtl(boxes, lastNonNl)
 
+    val firstLineRect = rects.first()
+    val lastLineRect = rects.last()
     val startHandle = NormalizedPoint(
         x = if (firstRtl) firstBox.rect.right else firstBox.rect.left,
-        y = firstBox.rect.bottom,
+        y = firstLineRect.bottom,
     )
     val endHandle = NormalizedPoint(
         x = if (lastRtl) lastBox.rect.left else lastBox.rect.right,
-        y = lastBox.rect.bottom,
+        y = lastLineRect.bottom,
     )
     return PendingTextSelection(
         pageIndex = pageIndex,
@@ -1731,6 +1783,10 @@ private fun buildPendingSelection(
         endIndex = lastNonNl,
         startHandle = startHandle,
         endHandle = endHandle,
+        startHandleTopY = firstLineRect.top,
+        endHandleTopY = lastLineRect.top,
+        startHandleExtendRight = firstRtl,
+        endHandleExtendRight = !lastRtl,
         isVisualOnly = isVisualOnly,
     )
 }

@@ -157,7 +157,6 @@ fun ReaderScreen(
         if (!sel.isVisualOnly) {
             copyText(context, sel.text)
             scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.rdr_copied)) }
-            pendingSelection = null
             return
         }
         if (isExtractingSelectionText) return
@@ -167,15 +166,15 @@ fun ReaderScreen(
             try {
                 val result = viewModel.extractSelectionText(sel.pageIndex, sel.quadRects)
                 val extracted = result.getOrNull().orEmpty()
-                when {
-                    result.isFailure -> snackbarHostState.showSnackbar(context.getString(R.string.rdr_ocr_failed))
-                    extracted.isBlank() -> snackbarHostState.showSnackbar(context.getString(R.string.rdr_ocr_empty))
+                val messageRes = when {
+                    result.isFailure -> R.string.rdr_ocr_failed
+                    extracted.isBlank() -> R.string.rdr_ocr_empty
                     else -> {
                         copyText(context, extracted)
-                        snackbarHostState.showSnackbar(context.getString(R.string.rdr_copied))
-                        if (pendingSelection === sel) pendingSelection = null
+                        R.string.rdr_copied
                     }
                 }
+                scope.launch { snackbarHostState.showSnackbar(context.getString(messageRes)) }
             } finally {
                 isExtractingSelectionText = false
             }
@@ -288,10 +287,6 @@ fun ReaderScreen(
                 }
             }
         }
-    }
-
-    LaunchedEffect(state.currentPage) {
-        pendingSelection = null
     }
 
     val requestExitAnnotate: () -> Unit = {
