@@ -720,7 +720,7 @@ fun SelectedAnnotationToolbar(
     onOpenNote: () -> Unit,
     onCopyText: () -> Unit,
     onDelete: () -> Unit,
-    onDismiss: () -> Unit,
+    isExtractingText: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var styleOpen by remember { mutableStateOf(false) }
@@ -816,16 +816,24 @@ fun SelectedAnnotationToolbar(
             IconButton(onClick = onOpenNote, modifier = Modifier.size(44.dp)) {
                 Icon(AsfaraIcons.StickyNote, contentDescription = stringResource(R.string.rdr_annot_note), modifier = Modifier.size(19.dp))
             }
-            if (annot.contents.isNotBlank()) {
-                IconButton(onClick = onCopyText, modifier = Modifier.size(44.dp)) {
-                    Icon(AsfaraIcons.Copy, contentDescription = stringResource(R.string.rdr_copy), modifier = Modifier.size(19.dp))
+            if (annot.type.isTextMarkup || annot.contents.isNotBlank()) {
+                IconButton(
+                    onClick = onCopyText,
+                    enabled = !isExtractingText,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    if (isExtractingText) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(AsfaraIcons.Copy, contentDescription = stringResource(R.string.rdr_copy), modifier = Modifier.size(19.dp))
+                    }
                 }
             }
             IconButton(onClick = onDelete, modifier = Modifier.size(44.dp)) {
                 Icon(AsfaraIcons.Delete, contentDescription = stringResource(R.string.rdr_delete), tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(19.dp))
-            }
-            IconButton(onClick = onDismiss, modifier = Modifier.size(44.dp)) {
-                Icon(AsfaraIcons.Close, contentDescription = stringResource(R.string.rdr_cancel), modifier = Modifier.size(19.dp))
             }
         }
     }
@@ -1039,8 +1047,22 @@ fun AnnotationNoteSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                IconButton(onClick = { onDelete(); onDismiss() }) {
-                    Icon(AsfaraIcons.Delete, contentDescription = stringResource(R.string.rdr_delete), tint = MaterialTheme.colorScheme.error)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    IconButton(onClick = { onDelete(); onDismiss() }) {
+                        Icon(AsfaraIcons.Delete, contentDescription = stringResource(R.string.rdr_delete), tint = MaterialTheme.colorScheme.error)
+                    }
+                    FilledIconButton(
+                        onClick = {
+                            onSaveNote(noteDraft.trim())
+                            onDismiss()
+                        },
+                        shapes = IconButtonDefaults.shapes(),
+                    ) {
+                        Icon(AsfaraIcons.Check, contentDescription = stringResource(R.string.rdr_save))
+                    }
                 }
             }
 
@@ -1057,26 +1079,6 @@ fun AnnotationNoteSheet(
                 ),
                 modifier = Modifier.fillMaxWidth(),
             )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onDismiss) {
-                    Icon(AsfaraIcons.Close, contentDescription = stringResource(R.string.rdr_cancel))
-                }
-                Spacer(Modifier.width(4.dp))
-                FilledIconButton(
-                    onClick = {
-                        onSaveNote(noteDraft.trim())
-                        onDismiss()
-                    },
-                    shapes = IconButtonDefaults.shapes(),
-                ) {
-                    Icon(AsfaraIcons.Check, contentDescription = stringResource(R.string.rdr_save))
-                }
-            }
         }
     }
 }

@@ -153,6 +153,8 @@ fun ReaderScreen(
     var pendingSelection by remember { mutableStateOf<PendingTextSelection?>(null) }
     var isExtractingSelectionText by remember { mutableStateOf(false) }
     var extractSelectionJob by remember { mutableStateOf<Job?>(null) }
+    var isExtractingAnnotText by remember { mutableStateOf(false) }
+    var extractAnnotJob by remember { mutableStateOf<Job?>(null) }
     fun handleCopySelection(sel: PendingTextSelection) {
         if (!sel.isVisualOnly) {
             copyText(context, sel.text)
@@ -576,7 +578,7 @@ fun ReaderScreen(
                                             else -> AnnotTool.HIGHLIGHT
                                         }
                                         viewModel.createAnnotation(
-                                            sel.pageIndex, type, sel.bounds, sel.text, sel.quadRects,
+                                            sel.pageIndex, type, sel.bounds, "", sel.quadRects,
                                             style = state.annotationPrefs.styleFor(tool),
                                         )
                                         pendingSelection = null
@@ -794,7 +796,7 @@ fun ReaderScreen(
                                             else -> AnnotTool.HIGHLIGHT
                                         }
                                         viewModel.createAnnotation(
-                                            sel.pageIndex, type, sel.bounds, sel.text, sel.quadRects,
+                                            sel.pageIndex, type, sel.bounds, "", sel.quadRects,
                                             style = state.annotationPrefs.styleFor(tool),
                                         )
                                         pendingSelection = null
@@ -1043,9 +1045,14 @@ fun ReaderScreen(
                 .navigationBarsPadding()
                 .padding(bottom = if (bottomBarVisible) effectiveBottomBarDp + 12.dp - navBarInsetBottom else 24.dp, start = 12.dp, end = 12.dp),
         ) {
+            LaunchedEffect(selectedAnnot?.pageIndex, selectedAnnot?.objNum) {
+                extractAnnotJob?.cancel()
+                isExtractingAnnotText = false
+            }
             selectedAnnot?.let { sel ->
                 SelectedAnnotationToolbar(
                     annot = sel,
+                    isExtractingText = isExtractingAnnotText,
                     onChangeColor = { rgb ->
                         viewModel.updateAnnotation(sel) { it.copy(colorRgb = rgb) }
                     },
@@ -1073,11 +1080,32 @@ fun ReaderScreen(
                     },
                     onOpenNote = { noteTargetRef = sel.pageIndex to sel.objNum },
                     onCopyText = {
-                        copyText(context, sel.contents)
-                        scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.rdr_copied)) }
+                        if (!sel.type.isTextMarkup) {
+                            copyText(context, sel.contents)
+                            scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.rdr_copied)) }
+                        } else if (!isExtractingAnnotText) {
+                            extractAnnotJob?.cancel()
+                            isExtractingAnnotText = true
+                            extractAnnotJob = scope.launch {
+                                try {
+                                    val result = viewModel.extractAnnotationText(sel)
+                                    val extracted = result.getOrNull().orEmpty()
+                                    val messageRes = when {
+                                        result.isFailure -> R.string.rdr_ocr_failed
+                                        extracted.isBlank() -> R.string.rdr_ocr_empty
+                                        else -> {
+                                            copyText(context, extracted)
+                                            R.string.rdr_copied
+                                        }
+                                    }
+                                    scope.launch { snackbarHostState.showSnackbar(context.getString(messageRes)) }
+                                } finally {
+                                    isExtractingAnnotText = false
+                                }
+                            }
+                        }
                     },
                     onDelete = { viewModel.deleteAnnotation(sel) },
-                    onDismiss = { viewModel.selectAnnotation(null) },
                 )
             }
         }

@@ -830,6 +830,28 @@ class ReaderViewModel @Inject constructor(
         return runSafelyOrNull { s.getScannedTextBoxes(pageIndex) }.orEmpty()
     }
 
+    suspend fun extractAnnotationText(annot: PdfAnnotation): Result<String> {
+        val quads = annot.quadRects.ifEmpty { listOf(annot.rect) }
+        if (quads.isEmpty()) return Result.success("")
+        val nativeBoxes = getPageTextHitboxes(annot.pageIndex)
+        if (nativeBoxes.isNotEmpty()) {
+            val matched = nativeBoxes.filter { box ->
+                box.text != "\n" && quads.any { q ->
+                    val epsX = (q.width * 0.02f).coerceAtMost(0.002f)
+                    val epsY = (q.height * 0.05f).coerceAtMost(0.002f)
+                    val cx = (box.rect.left + box.rect.right) * 0.5f
+                    val cy = (box.rect.top + box.rect.bottom) * 0.5f
+                    cx in (q.left - epsX)..(q.right + epsX) && cy in (q.top - epsY)..(q.bottom + epsY)
+                }
+            }
+            if (matched.isNotEmpty()) {
+                val (_, text) = mergeHitboxesToLines(matched, isVisualOnly = false)
+                if (text.isNotBlank()) return Result.success(text)
+            }
+        }
+        return extractSelectionText(annot.pageIndex, quads)
+    }
+
     suspend fun extractSelectionText(
         pageIndex: Int,
         quadRects: List<NormalizedRect>,

@@ -628,7 +628,27 @@ fun ReaderPageView(
                                 if (latestActiveTextSelection != null) {
                                     latestOnDismissSelection()
                                 } else {
-                                    val hit = latestAnnotations
+                                    val invScale = 1f / viewportZoomProvider().scale.coerceIn(1f, 4f)
+                                    val badgeSizePx = with(density) { 15.dp.toPx() } * invScale
+                                    val badgePadPx = with(density) { 2.dp.toPx() } * invScale
+                                    val badgeHitPadPx = with(density) { 8.dp.toPx() } * invScale
+                                    val isRtl = latestReadingDirection == ReadingDirection.RTL
+                                    val badgeHit = latestAnnotations
+                                        .filter { !it.isReply && it.type.isTextMarkup && it.contents.isNotBlank() }
+                                        .lastOrNull { annot ->
+                                            val r = computeMarkupNoteBadgeRect(
+                                                annot = annot,
+                                                cropRect = c,
+                                                canvasW = size.width.toFloat(),
+                                                canvasH = size.height.toFloat(),
+                                                badgeSizePx = badgeSizePx,
+                                                padPx = badgePadPx,
+                                                isRtl = isRtl,
+                                            )
+                                            offset.x in (r.left - badgeHitPadPx)..(r.right + badgeHitPadPx) &&
+                                                offset.y in (r.top - badgeHitPadPx)..(r.bottom + badgeHitPadPx)
+                                        }
+                                    val hit = badgeHit ?: latestAnnotations
                                         .filter { !it.isReply }
                                         .lastOrNull { AnnotationGeometry.pointHitsAnnotation(it, nx, ny) }
                                     if (hit != null) {
@@ -1112,6 +1132,26 @@ fun ReaderPageView(
                 }
             }
 
+            // Note badges on upper side of text-markup annotations that have a comment.
+            val noteInvScale = 1f / viewportZoomProvider().scale.coerceIn(1f, 4f)
+            val noteBadgeSizePx = 15.dp.toPx() * noteInvScale
+            val noteBadgePadPx = 2.dp.toPx() * noteInvScale
+            val isRtlBook = latestReadingDirection == ReadingDirection.RTL
+            annotations.forEach { annot ->
+                if (!annot.isReply && annot.type.isTextMarkup && annot.contents.isNotBlank()) {
+                    val r = computeMarkupNoteBadgeRect(
+                        annot = annot,
+                        cropRect = cropRect,
+                        canvasW = w,
+                        canvasH = h,
+                        badgeSizePx = noteBadgeSizePx,
+                        padPx = noteBadgePadPx,
+                        isRtl = isRtlBook,
+                    )
+                    drawMarkupNoteBadge(r, noteInvScale, handleFill)
+                }
+            }
+
             // Persistent highlight + draggable handles while text is selected
             val selectionRects = activeTextSelection?.quadRects.orEmpty().ifEmpty { dragPreviewRects }
             if (selectionRects.isNotEmpty()) {
@@ -1330,6 +1370,75 @@ fun ReaderPageView(
             }
         }
     }
+}
+
+private fun computeMarkupNoteBadgeRect(
+    annot: PdfAnnotation,
+    cropRect: NormalizedRect,
+    canvasW: Float,
+    canvasH: Float,
+    badgeSizePx: Float,
+    padPx: Float,
+    isRtl: Boolean,
+): Rect {
+    val quads = annot.quadRects.ifEmpty { listOf(annot.rect) }
+    val firstRect = quads.minByOrNull { it.top } ?: annot.rect
+    val anchorNormX = if (isRtl) firstRect.right else firstRect.left
+    val anchorX = ((anchorNormX - cropRect.left) / cropRect.width) * canvasW
+    val anchorY = ((firstRect.top - cropRect.top) / cropRect.height) * canvasH
+    val rawLeft = if (isRtl) anchorX - badgeSizePx * 0.35f else anchorX - badgeSizePx * 0.65f
+    val rawTop = anchorY - badgeSizePx * 0.65f
+    val maxLeft = (canvasW - badgeSizePx - padPx).coerceAtLeast(padPx)
+    val maxTop = (canvasH - badgeSizePx - padPx).coerceAtLeast(padPx)
+    val left = rawLeft.coerceIn(padPx, maxLeft)
+    val top = rawTop.coerceIn(padPx, maxTop)
+    return Rect(left, top, left + badgeSizePx, top + badgeSizePx)
+}
+
+private fun DrawScope.drawMarkupNoteBadge(rect: Rect, invScale: Float, haloColor: Color) {
+    val cr = CornerRadius(3.5.dp.toPx() * invScale, 3.5.dp.toPx() * invScale)
+    val borderColor = Color(0xFF92400E)
+    val fillColor = Color(0xFFFDE68A)
+    val lineStroke = 1.25.dp.toPx() * invScale
+    val topLeft = Offset(rect.left, rect.top)
+    val size = Size(rect.width, rect.height)
+    drawRoundRect(
+        color = haloColor,
+        topLeft = topLeft,
+        size = size,
+        cornerRadius = cr,
+        style = Stroke(width = 2.dp.toPx() * invScale),
+    )
+    drawRoundRect(
+        color = fillColor,
+        topLeft = topLeft,
+        size = size,
+        cornerRadius = cr,
+    )
+    drawRoundRect(
+        color = borderColor,
+        topLeft = topLeft,
+        size = size,
+        cornerRadius = cr,
+        style = Stroke(width = 1.dp.toPx() * invScale),
+    )
+    val padX = rect.width * 0.24f
+    val y1 = rect.top + rect.height * 0.38f
+    val y2 = rect.top + rect.height * 0.64f
+    drawLine(
+        color = borderColor,
+        start = Offset(rect.left + padX, y1),
+        end = Offset(rect.right - padX, y1),
+        strokeWidth = lineStroke,
+        cap = StrokeCap.Round,
+    )
+    drawLine(
+        color = borderColor,
+        start = Offset(rect.left + padX, y2),
+        end = Offset(rect.right - padX - rect.width * 0.14f, y2),
+        strokeWidth = lineStroke,
+        cap = StrokeCap.Round,
+    )
 }
 
 private fun DrawScope.drawAnnotationVector(
