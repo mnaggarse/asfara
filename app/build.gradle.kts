@@ -7,11 +7,11 @@ plugins {
 }
 
 android {
-    namespace = "com.mnaggarse.asfara"
+    namespace = "com.mnaggarse.asfar"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.mnaggarse.asfara"
+        applicationId = "com.mnaggarse.asfar"
         minSdk = 24
         targetSdk = 37
         versionCode = 1

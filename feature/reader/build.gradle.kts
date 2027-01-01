@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "com.mnaggarse.asfara.feature.reader"
+    namespace = "com.mnaggarse.asfar.feature.reader"
     compileSdk = 37
 
     defaultConfig {

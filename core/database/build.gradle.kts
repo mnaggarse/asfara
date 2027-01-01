@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.mnaggarse.asfara.core.database"
+    namespace = "com.mnaggarse.asfar.core.database"
     compileSdk = 37
 
     defaultConfig {

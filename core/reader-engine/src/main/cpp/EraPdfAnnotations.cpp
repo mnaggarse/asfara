@@ -90,7 +90,7 @@ std::string nowPdfDate() {
 }
 
 void putPdfUtf8String(fz_context *ctx, pdf_document *doc, pdf_obj *dict, const char *key, const std::string &utf8) {
-    auto bytes = asfara::encodePdfTextString(utf8);
+    auto bytes = asfar::encodePdfTextString(utf8);
     pdf_dict_puts_drop(
         ctx, dict, key,
         pdf_new_string(ctx, doc, reinterpret_cast<const char *>(bytes.data()), static_cast<int>(bytes.size()))
@@ -527,11 +527,11 @@ fz_rect insetShapeRectByRD(fz_context *ctx, pdf_obj *annotObj, const fz_rect &pd
     return out;
 }
 
-// Format of /AsfaraErase flat array: [strokeCount, rx, ry, ptCount, u0, v0, ..., rx, ry, ptCount, ...]
+// Format of /AsfarErase flat array: [strokeCount, rx, ry, ptCount, u0, v0, ..., rx, ry, ptCount, ...]
 // where (u, v) and (rx, ry) are shape-local [0..1] coordinates relative to the shape's logical page rect.
 std::vector<float> readEraseMaskFlat(fz_context *ctx, pdf_obj *annotObj) {
     std::vector<float> out;
-    pdf_obj *arr = pdf_dict_gets(ctx, annotObj, "AsfaraErase");
+    pdf_obj *arr = pdf_dict_gets(ctx, annotObj, "AsfarErase");
     if (!arr || !pdf_is_array(ctx, arr)) return out;
     int len = pdf_array_len(ctx, arr);
     out.reserve(len);
@@ -543,14 +543,14 @@ std::vector<float> readEraseMaskFlat(fz_context *ctx, pdf_obj *annotObj) {
 
 void writeEraseMaskFlat(fz_context *ctx, pdf_document *doc, pdf_obj *annotObj, const float *data, uint32_t count) {
     if (!data || count == 0) {
-        pdf_dict_dels(ctx, annotObj, "AsfaraErase");
+        pdf_dict_dels(ctx, annotObj, "AsfarErase");
         return;
     }
     pdf_obj *arr = pdf_new_array(ctx, doc, static_cast<int>(count));
     for (uint32_t i = 0; i < count; ++i) {
         pdf_array_push_drop(ctx, arr, pdf_new_real(ctx, doc, data[i]));
     }
-    pdf_dict_puts_drop(ctx, annotObj, "AsfaraErase", arr);
+    pdf_dict_puts_drop(ctx, annotObj, "AsfarErase", arr);
 }
 
 pdf_obj *buildEraseSoftMaskDict(
@@ -819,7 +819,7 @@ pdf_obj *getOrCreateArabicFontDescriptor(
     // Arabic FreeText annotations does not duplicate the full TTF stream inside the file.
     pdf_obj *root = pdf_dict_gets(ctx, pdf_trailer(ctx, doc), "Root");
     if (root && pdf_is_dict(ctx, root)) {
-        pdf_obj *existingFd = pdf_dict_gets(ctx, root, "AsfaraArabicFD");
+        pdf_obj *existingFd = pdf_dict_gets(ctx, root, "AsfarArabicFD");
         if (existingFd && pdf_is_dict(ctx, existingFd) && pdf_dict_gets(ctx, existingFd, "FontFile2")) {
             return pdf_keep_obj(ctx, existingFd);
         }
@@ -865,7 +865,7 @@ pdf_obj *getOrCreateArabicFontDescriptor(
     if (root && pdf_is_dict(ctx, root)) {
         int rootNum = pdf_to_num(ctx, root);
         if (rootNum > 0) pdf_xref_ensure_incremental_object(ctx, doc, rootNum);
-        pdf_dict_puts_drop(ctx, root, "AsfaraArabicFD", pdf_keep_obj(ctx, fdRef));
+        pdf_dict_puts_drop(ctx, root, "AsfarArabicFD", pdf_keep_obj(ctx, fdRef));
     }
     return fdRef;
 }
@@ -1005,7 +1005,7 @@ void buildFreeTextAppearance(
             }
             return (adv1000 / 1000.f) * sz;
         };
-        auto lines = asfara::wrapUtf8TextByWidth(text, std::max(24.f, boxW - pad * 2.f), measureCodepointPt);
+        auto lines = asfar::wrapUtf8TextByWidth(text, std::max(24.f, boxW - pad * 2.f), measureCodepointPt);
         if (lines.empty()) lines.emplace_back("");
 
         struct LineData {
@@ -1019,7 +1019,7 @@ void buildFreeTextAppearance(
 
         for (const auto &ln : lines) {
             bool isRtl = false;
-            auto shaped = asfara::shapeAndReorderLine(ln, &isRtl);
+            auto shaped = asfar::shapeAndReorderLine(ln, &isRtl);
             LineData ld;
             ld.isRtl = isRtl;
             ld.widthPt = 0.f;
@@ -1645,7 +1645,7 @@ void MuPdfBridge::processAddAnnot(CmdRequest &request, CmdResponse &response) {
     }
 
     std::string contents = contentsPtr ? reinterpret_cast<const char *>(contentsPtr) : "";
-    std::string author = authorPtr ? reinterpret_cast<const char *>(authorPtr) : "Asfara";
+    std::string author = authorPtr ? reinterpret_cast<const char *>(authorPtr) : "Asfar";
     float color[3] = {colorArr[0], colorArr[1], colorArr[2]};
     float fillColor[3] = {hasFill && fillArr ? fillArr[0] : 1.f, hasFill && fillArr ? fillArr[1] : 1.f, hasFill && fillArr ? fillArr[2] : 1.f};
     float borderColor[3] = {hasBorderColor && borderColArr ? borderColArr[0] : 0.f, hasBorderColor && borderColArr ? borderColArr[1] : 0.f, hasBorderColor && borderColArr ? borderColArr[2] : 0.f};

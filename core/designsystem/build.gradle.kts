@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "com.mnaggarse.asfara.core.designsystem"
+    namespace = "com.mnaggarse.asfar.core.designsystem"
     compileSdk = 37
 
     defaultConfig {

@@ -22,7 +22,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Asfara"
+rootProject.name = "Asfar"
 include(":app")
 include(":core:model")
 include(":core:designsystem")

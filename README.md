@@ -1,10 +1,10 @@
-# أسفارا — Asfara
+# أسفار — Asfar
 
 <div align="center">
 
 **قارئ كتب PDF حديث لأندرويد مبني بـ Jetpack Compose وMaterial 3 Expressive فوق محرك OpenReadEra (`erapdf`)**
 
-![Platform](https://img.shields.io/badge/Platform-Android%207.0%2B%20(API%2024%E2%80%9337)-3DDC84)
+![Platform](<https://img.shields.io/badge/Platform-Android%207.0%2B%20(API%2024%E2%80%9337)-3DDC84>)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.2.10-7F52FF)
 ![Compose](https://img.shields.io/badge/Material%203%20Expressive-1.5.0-4285F4)
 ![ABI](https://img.shields.io/badge/ABI-arm64--v8a-orange)
@@ -18,7 +18,7 @@
 
 ## عن المشروع
 
-**أسفارا (`Asfara`)** هو تطبيق أندرويد مفتوح المصدر لقراءة وإدارة كتب PDF بتصميم **Material 3 Expressive** ودعم أصيل للغة العربية (`RTL`) والإنجليزية (`LTR`). يركّز على:
+**أسفار (`Asfar`)** هو تطبيق أندرويد مفتوح المصدر لقراءة وإدارة كتب PDF بتصميم **Material 3 Expressive** ودعم أصيل للغة العربية (`RTL`) والإنجليزية (`LTR`). يركّز على:
 
 - **استقرار القراءة:** تشغيل محرك **OpenReadEra (`erapdf`)** في عملية مستقلة معزولة حتى لا تؤثر أخطاء ملفات PDF التالفة على استقرار التطبيق.
 - **تعليقات قياسية محمولة:** حفظ التظليلات والملاحظات والرسوم والنصوص داخل ملف الـ PDF نفسه وفق معيار **ISO 32000-1** لتظهر وتعمل مباشرةً في تطبيقات مثل Adobe Acrobat وXodo وChrome.
@@ -28,9 +28,9 @@
 
 ## لقطات من التطبيق
 
-| المكتبة | القارئ | الإعدادات |
-|:---:|:---:|:---:|
-| <img src="docs/screenshots/library.jpg" alt="شاشة المكتبة في أسفارا" width="240" /> | <img src="docs/screenshots/reader.jpg" alt="شاشة القارئ في أسفارا" width="240" /> | <img src="docs/screenshots/settings.jpg" alt="شاشة الإعدادات في أسفارا" width="240" /> |
+|                                      المكتبة                                       |                                      القارئ                                      |                                       الإعدادات                                       |
+| :--------------------------------------------------------------------------------: | :------------------------------------------------------------------------------: | :-----------------------------------------------------------------------------------: |
+| <img src="docs/screenshots/library.jpg" alt="شاشة المكتبة في أسفار" width="240" /> | <img src="docs/screenshots/reader.jpg" alt="شاشة القارئ في أسفار" width="240" /> | <img src="docs/screenshots/settings.jpg" alt="شاشة الإعدادات في أسفار" width="240" /> |
 
 ---
 
@@ -46,7 +46,7 @@
   - تمرير عمودي مستمر أو تقليب أفقي (`RTL` / `LTR`) مع شريط تنقل جانبي وتكبير حتى `4x`.
   - قص حواف ذكي مسبق (`orecrop`) لتفادي أي اهتزاز أثناء التمرير.
   - أنماط ألوان الصفحات (نهاري / سيبيا / ليلي / OLED / مخصص)، عكس الصور، وتحكم بالسطوع.
-  - فهرس الكتاب، علامات مرجعية، بحث داخل الكتاب، وضع إعادة التدفق (`Reflow`)، ودعم الملفات المحمية بكلمة مرور *(لا تُحفظ كلمات المرور على التخزين)*.
+  - فهرس الكتاب، علامات مرجعية، بحث داخل الكتاب، وضع إعادة التدفق (`Reflow`)، ودعم الملفات المحمية بكلمة مرور _(لا تُحفظ كلمات المرور على التخزين)_.
 
 - **التظليل والتعليقات داخل PDF:**
   - تحديد النص، تظليل، تسطير، شطب، قلم رسم، قلم تظليل حر (`Darken` بدون تغميق التراكب)، ملاحظة لاصقة، نص حر عربي/إنجليزي (`FreeText`)، ممحاة، مع تراجع/إعادة (`Undo / Redo`).
@@ -63,7 +63,7 @@
 يتبع المشروع معمارية **Multi-Module** مع **Hilt** و**Room** و**DataStore** و**Navigation Compose**:
 
 ```text
-Asfara/
+Asfar/
 ├── app/                     # نقطة الدخول، التنقل، ومعالجة ACTION_VIEW
 ├── core/
 │   ├── model/               # نماذج البيانات النقية (Kotlin JVM)
@@ -90,6 +90,7 @@ Asfara/
 ## المتطلبات والبناء
 
 ### المتطلبات
+
 - **Android Studio** حديث متوافق مع **AGP `9.5.3`** و**Gradle `9.6.0`** (المشروع يستخدم `Kotlin 2.2.10` و`Java 11` كهدف Bytecode).
 - **Android SDK** يتضمن **API 37** (`minSdk = 24`، `compileSdk / targetSdk = 37`).
 - **Android NDK r27d (`27.3.13750724`)** من `SDK Manager → SDK Tools → NDK (Side by side)`.
@@ -97,10 +98,11 @@ Asfara/
   > لتجربة المشروع على محاكي `x86_64`، أضف `"x86_64"` إلى `abiFilters` في `app/build.gradle.kts` و`core/reader-engine/build.gradle.kts` و`core/reader-engine/src/main/cpp/Application.mk`.
 
 ### خطوات البناء
+
 ```bash
 # 1. استنساخ المشروع
-git clone https://github.com/mnaggarse/asfara.git
-cd asfara
+git clone https://github.com/mnaggarse/asfar.git
+cd asfar
 
 # 2. تشغيل الاختبارات وبناء Debug APK
 ./gradlew :core:model:test :core:reader-engine:testDebugUnitTest :app:assembleDebug
@@ -110,6 +112,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 لبناء نسخة Release:
+
 ```bash
 ./gradlew :app:assembleRelease
 ```
@@ -123,6 +126,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 هذا المشروع مرخّص تحت **`GNU AGPL-3.0-or-later`** — راجع ملف [LICENSE](LICENSE) للتفاصيل الكاملة.
 
 يعتمد المشروع على البرمجيات مفتوحة المصدر التالية:
+
 - **محرك OpenReadEra** (`erapdf` / `orecrop` / MuPDF / FreeType / libjpeg-turbo / jbig2dec / OpenJPEG) — مرخّص تحت **`GNU AGPL-3.0-or-later`**.
   المصدر الأصلي: https://readera.org/book-reader/OpenReadEra
 - **خط IBM Plex Sans Arabic** — مرخّص تحت **`SIL Open Font License 1.1`**.

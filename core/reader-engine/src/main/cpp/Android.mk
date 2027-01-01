@@ -1,8 +1,8 @@
-ASFARA_CPP_DIR := $(call my-dir)
-LOCAL_PATH := $(ASFARA_CPP_DIR)
+ASFAR_CPP_DIR := $(call my-dir)
+LOCAL_PATH := $(ASFAR_CPP_DIR)
 
 ifndef OPENREADERA_ROOT
-OPENREADERA_ROOT := $(ASFARA_CPP_DIR)/../../../../../third_party/OpenReadEra
+OPENREADERA_ROOT := $(ASFAR_CPP_DIR)/../../../../../third_party/OpenReadEra
 endif
 
 # Include required static library modules from OpenReadEra (excluding unused formats).
@@ -14,7 +14,7 @@ include $(OPENREADERA_ROOT)/erapdf/jbig2dec/Android.mk
 include $(OPENREADERA_ROOT)/erapdf/openjpeg/Android.mk
 
 # Build extended erapdf executable with annotation CRUD, Arabic FreeText shaping & incremental save.
-LOCAL_PATH := $(ASFARA_CPP_DIR)
+LOCAL_PATH := $(ASFAR_CPP_DIR)
 include $(CLEAR_VARS)
 
 ERAPDF_DIR := $(OPENREADERA_ROOT)/erapdf/erapdf
@@ -37,7 +37,7 @@ LOCAL_C_INCLUDES := \
 	$(ERAPDF_DIR) \
 	$(ERAPDF_DIR)/include \
 	$(ERAPDF_DIR)/generated \
-	$(ASFARA_CPP_DIR)
+	$(ASFAR_CPP_DIR)
 
 LOCAL_SRC_FILES := \
 	ArabicShaper.cpp \
