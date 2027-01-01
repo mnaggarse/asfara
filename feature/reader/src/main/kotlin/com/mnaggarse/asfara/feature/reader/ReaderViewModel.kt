@@ -589,7 +589,7 @@ class ReaderViewModel @Inject constructor(
         pendingProgress = SavedReadingPosition(clampedPage, clampedAnchor, clampedOffset)
         progressSaveJob?.cancel()
         progressSaveJob = viewModelScope.launch {
-            delay(350)
+            delay(1_000L)
             flushProgress()
         }
     }

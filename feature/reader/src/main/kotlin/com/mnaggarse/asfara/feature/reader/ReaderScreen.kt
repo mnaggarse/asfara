@@ -390,12 +390,7 @@ fun ReaderScreen(
                         val anchorPage = state.scrollAnchorPage.coerceIn(0, (state.pageCount - 1).coerceAtLeast(0))
                         val anchorDims = state.pageDimensions[anchorPage] ?: PageDimensions(595f, 842f)
                         val anchorCrop = state.effectiveCropRectForPage(anchorPage)
-                        val anchorHorizontalPadPx = if (anchorCrop.left > 0f || anchorCrop.right < 1f) {
-                            with(density) { 4.dp.toPx() }
-                        } else {
-                            0f
-                        }
-                        val anchorContentWidthPx = (constraints.maxWidth.toFloat() - 2f * anchorHorizontalPadPx).coerceAtLeast(1f)
+                        val anchorContentWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
                         val anchorAspectRatio = computeEffectivePageAspectRatio(anchorDims, anchorCrop)
                         val initialScrollOffsetPx = remember(anchorPage) {
                             ((anchorContentWidthPx / anchorAspectRatio) * state.scrollOffsetFraction.coerceIn(0f, 1f))
@@ -1159,9 +1154,7 @@ private fun ReaderPageItem(
 
     Surface(
         shadowElevation = 2.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = if (cropRect.left > 0f || cropRect.right < 1f) 4.dp else 0.dp),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         ReaderPageView(
             pageIndex = pageIndex,
