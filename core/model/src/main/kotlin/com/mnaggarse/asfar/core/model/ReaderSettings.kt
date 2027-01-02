@@ -45,7 +45,7 @@ enum class PageColorMode(
     val defaultBgRgb: Int,
 ) {
     DAY(false, 0x1E1B18, 0xFFFFFF),
-    SEPIA(true, 0x2B1E15, 0xDEC4A9),
+    SEPIA(true, 0x2B1E15, 0xF3E3C6),
     NIGHT(true, 0xD8CFC2, 0x1B1917),
     OLED(true, 0xCFC8BC, 0x000000),
     CUSTOM(true, 0xE6DED2, 0x201D1A),
