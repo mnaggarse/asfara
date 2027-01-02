@@ -159,6 +159,7 @@ import com.mnaggarse.asfar.core.model.Book
 import com.mnaggarse.asfar.core.model.BookCollection
 import com.mnaggarse.asfar.core.model.BookFilter
 import com.mnaggarse.asfar.core.model.BookStatus
+import com.mnaggarse.asfar.core.model.LibrarySourceMode
 import com.mnaggarse.asfar.core.model.SortOption
 import com.mnaggarse.asfar.core.model.ViewMode
 import kotlinx.coroutines.Dispatchers
@@ -206,6 +207,10 @@ fun LibraryScreen(
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.verifyLibraryFiles()
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        viewModel.pauseEnrichment()
     }
 
     LaunchedEffect(Unit) {
@@ -424,17 +429,50 @@ fun LibraryScreen(
         ) {
             if (state.isLoading) {
                 Box(modifier = Modifier.fillMaxSize())
-            } else if (state.allBooks.isEmpty() && !state.isImporting) {
-                AsfarEmptyState(
-                    icon = AsfarIcons.Book,
-                    title = stringResource(R.string.lib_empty_title),
-                    subtitle = stringResource(R.string.lib_empty_subtitle),
-                    actionLabel = stringResource(R.string.lib_add_book),
-                    onAction = { pickerLauncher.launch(arrayOf("application/pdf")) },
-                )
+            } else if (state.allBooks.isEmpty() && !state.isImporting && !state.isScanning) {
+                when {
+                    state.needsStoragePermission -> AsfarEmptyState(
+                        icon = AsfarIcons.Folder,
+                        title = stringResource(R.string.lib_empty_perm_title),
+                        subtitle = stringResource(R.string.lib_empty_perm_subtitle),
+                        actionLabel = stringResource(R.string.lib_open_settings),
+                        onAction = onOpenSettings,
+                    )
+                    state.needsFolderAccess -> AsfarEmptyState(
+                        icon = AsfarIcons.Folder,
+                        title = stringResource(R.string.lib_empty_folder_access_title),
+                        subtitle = stringResource(R.string.lib_empty_folder_access_subtitle),
+                        actionLabel = stringResource(R.string.lib_open_settings),
+                        onAction = onOpenSettings,
+                    )
+                    state.librarySourceMode == LibrarySourceMode.FOLDER -> AsfarEmptyState(
+                        icon = AsfarIcons.Folder,
+                        title = stringResource(R.string.lib_empty_folder_title),
+                        subtitle = stringResource(
+                            R.string.lib_empty_folder_subtitle,
+                            state.folderDisplayName.orEmpty(),
+                        ),
+                        actionLabel = stringResource(R.string.lib_add_book),
+                        onAction = { pickerLauncher.launch(arrayOf("application/pdf")) },
+                    )
+                    state.librarySourceMode == LibrarySourceMode.ALL_FILES -> AsfarEmptyState(
+                        icon = AsfarIcons.Book,
+                        title = stringResource(R.string.lib_empty_all_files_title),
+                        subtitle = stringResource(R.string.lib_empty_all_files_subtitle),
+                        actionLabel = stringResource(R.string.lib_add_book),
+                        onAction = { pickerLauncher.launch(arrayOf("application/pdf")) },
+                    )
+                    else -> AsfarEmptyState(
+                        icon = AsfarIcons.Book,
+                        title = stringResource(R.string.lib_empty_title),
+                        subtitle = stringResource(R.string.lib_empty_subtitle),
+                        actionLabel = stringResource(R.string.lib_add_book),
+                        onAction = { pickerLauncher.launch(arrayOf("application/pdf")) },
+                    )
+                }
             } else {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    AnimatedVisibility(visible = state.isImporting) {
+                    AnimatedVisibility(visible = state.isImporting || state.isScanning) {
                         Surface(
                             color = MaterialTheme.colorScheme.secondaryContainer,
                             modifier = Modifier
@@ -449,7 +487,11 @@ fun LibraryScreen(
                             ) {
                                 LinearWavyProgressIndicator(modifier = Modifier.weight(1f))
                                 Text(
-                                    text = stringResource(R.string.lib_importing, state.importingCount),
+                                    text = if (state.isImporting) {
+                                        stringResource(R.string.lib_importing, state.importingCount)
+                                    } else {
+                                        stringResource(R.string.lib_scanning)
+                                    },
                                     style = MaterialTheme.typography.labelLargeEmphasized,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 )
@@ -478,6 +520,7 @@ fun LibraryScreen(
                                         state = state,
                                         interactive = !state.isSelectionMode,
                                         onHeroClick = { state.heroBook?.let { onOpenBook(it.id) } },
+                                        onOpenSettings = onOpenSettings,
                                         onCollectionSelect = onOpenCollection,
                                         onDeleteCollection = { col -> deleteCollectionTarget = col },
                                         onFilterSelect = viewModel::setFilter,
@@ -525,6 +568,7 @@ fun LibraryScreen(
                                         state = state,
                                         interactive = !state.isSelectionMode,
                                         onHeroClick = { state.heroBook?.let { onOpenBook(it.id) } },
+                                        onOpenSettings = onOpenSettings,
                                         onCollectionSelect = onOpenCollection,
                                         onDeleteCollection = { col -> deleteCollectionTarget = col },
                                         onFilterSelect = viewModel::setFilter,
@@ -564,8 +608,14 @@ fun LibraryScreen(
                 }
             }
 
-            if (state.allBooks.isEmpty() && state.isImporting) {
-                AsfarLoadingOverlay(message = stringResource(R.string.lib_importing, state.importingCount))
+            if (state.allBooks.isEmpty() && (state.isImporting || state.isScanning)) {
+                AsfarLoadingOverlay(
+                    message = if (state.isImporting) {
+                        stringResource(R.string.lib_importing, state.importingCount)
+                    } else {
+                        stringResource(R.string.lib_scanning)
+                    },
+                )
             }
 
             SelectionFloatingToolbar(
@@ -771,6 +821,7 @@ private fun LibraryHeaderSection(
     state: LibraryUiState,
     interactive: Boolean,
     onHeroClick: () -> Unit,
+    onOpenSettings: () -> Unit,
     onCollectionSelect: (Long) -> Unit,
     onDeleteCollection: (BookCollection) -> Unit,
     onFilterSelect: (BookFilter) -> Unit,
@@ -801,6 +852,43 @@ private fun LibraryHeaderSection(
                 .then(if (!interactive) Modifier.clearAndSetSemantics {} else Modifier),
             verticalArrangement = Arrangement.spacedBy(28.dp),
         ) {
+            if (state.needsStoragePermission || state.needsFolderAccess) {
+                val warningText = if (state.needsStoragePermission) {
+                    stringResource(R.string.lib_banner_all_files_perm)
+                } else {
+                    stringResource(R.string.lib_banner_folder_access)
+                }
+                Surface(
+                    onClick = onOpenSettings,
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = AsfarIcons.Folder,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = warningText,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = AsfarIcons.ChevronRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+
             state.heroBook?.let { hero ->
                 ContinueReadingHeroCard(
                     book = hero,

@@ -2,8 +2,14 @@
 
 package com.mnaggarse.asfar.feature.settings
 
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.text.format.Formatter
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -77,6 +83,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mnaggarse.asfar.core.database.LibraryStoragePermissions
 import com.mnaggarse.asfar.core.designsystem.icons.AsfarIcons
 import com.mnaggarse.asfar.core.designsystem.theme.PlumLightColors
 import com.mnaggarse.asfar.core.designsystem.theme.SageLightColors
@@ -84,6 +91,7 @@ import com.mnaggarse.asfar.core.designsystem.theme.SlateLightColors
 import com.mnaggarse.asfar.core.designsystem.theme.TealLightColors
 import com.mnaggarse.asfar.core.designsystem.theme.WarmLightColors
 import com.mnaggarse.asfar.core.model.AppLanguage
+import com.mnaggarse.asfar.core.model.LibrarySourceMode
 import com.mnaggarse.asfar.core.model.PageColorMode
 import com.mnaggarse.asfar.core.model.PageScrollMode
 import com.mnaggarse.asfar.core.model.PalettePreset
@@ -103,6 +111,63 @@ fun SettingsScreen(
     var showLicenses by rememberSaveable { mutableStateOf(false) }
     var showLanguageSheet by rememberSaveable { mutableStateOf(false) }
     var showAuthorDialog by rememberSaveable { mutableStateOf(false) }
+    var showAllFilesRationale by rememberSaveable { mutableStateOf(false) }
+    var pendingAllFilesActivation by rememberSaveable { mutableStateOf(false) }
+
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        if (treeUri != null) {
+            val rwFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(treeUri, rwFlags)
+            }.onFailure {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+            viewModel.selectLibraryFolder(treeUri.toString())
+        }
+    }
+
+    val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        viewModel.refreshStorageAccess()
+        val readGranted = result[Manifest.permission.READ_EXTERNAL_STORAGE] == true ||
+            LibraryStoragePermissions.hasAllFilesAccess(context)
+        if (readGranted) {
+            viewModel.setLibrarySourceMode(LibrarySourceMode.ALL_FILES)
+        }
+    }
+
+    val requestAllFilesAccess: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            pendingAllFilesActivation = true
+            val launched = runCatching {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:${context.packageName}"),
+                )
+                context.startActivity(intent)
+            }.isSuccess
+            if (!launched) {
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }.onFailure {
+                    pendingAllFilesActivation = false
+                }
+            }
+        } else {
+            legacyStoragePermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                ),
+            )
+        }
+    }
+
     val versionName = remember(context) {
         runCatching {
             @Suppress("DEPRECATION")
@@ -113,6 +178,13 @@ fun SettingsScreen(
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.refreshCacheSize()
+        viewModel.refreshStorageAccess()
+        if (pendingAllFilesActivation) {
+            pendingAllFilesActivation = false
+            if (LibraryStoragePermissions.hasAllFilesAccess(context)) {
+                viewModel.setLibrarySourceMode(LibrarySourceMode.ALL_FILES)
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -123,6 +195,13 @@ fun SettingsScreen(
                     snackbarHostState.showSnackbar(
                         context.getString(R.string.set_cache_cleared, formatted),
                     )
+                }
+                is SettingsEvent.LibrarySynced -> {
+                    if (!event.permissionMissing) {
+                        snackbarHostState.showSnackbar(
+                            context.getString(R.string.set_library_synced_notice, event.discoveredCount),
+                        )
+                    }
                 }
             }
         }
@@ -328,6 +407,191 @@ fun SettingsScreen(
                     },
                 ) {
                     Text(stringResource(R.string.set_section_language))
+                }
+            }
+
+            // Books source section
+            item {
+                SectionHeader(stringResource(R.string.set_section_library))
+                val sourceCount = if (settings.librarySourceMode == LibrarySourceMode.MANUAL) 1 else 2
+                Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                    SegmentedListItem(
+                        shapes = ListItemDefaults.segmentedShapes(index = 0, count = sourceCount),
+                        colors = segmentedColors,
+                        supportingContent = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Spacer(Modifier.height(0.dp))
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    LibrarySourceMode.entries.forEachIndexed { i, mode ->
+                                        val labelRes = when (mode) {
+                                            LibrarySourceMode.MANUAL -> R.string.set_library_mode_manual
+                                            LibrarySourceMode.FOLDER -> R.string.set_library_mode_folder
+                                            LibrarySourceMode.ALL_FILES -> R.string.set_library_mode_all
+                                        }
+                                        ToggleButton(
+                                            checked = settings.librarySourceMode == mode,
+                                            onCheckedChange = {
+                                                when (mode) {
+                                                    LibrarySourceMode.MANUAL -> viewModel.setLibrarySourceMode(LibrarySourceMode.MANUAL)
+                                                    LibrarySourceMode.FOLDER -> {
+                                                        if (settings.libraryFolderUri.isNullOrBlank() || !state.hasFolderAccess) {
+                                                            folderPickerLauncher.launch(null)
+                                                        } else {
+                                                            viewModel.setLibrarySourceMode(LibrarySourceMode.FOLDER)
+                                                        }
+                                                    }
+                                                    LibrarySourceMode.ALL_FILES -> {
+                                                        if (LibraryStoragePermissions.hasAllFilesAccess(context)) {
+                                                            viewModel.setLibrarySourceMode(LibrarySourceMode.ALL_FILES)
+                                                        } else {
+                                                            showAllFilesRationale = true
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            colors = toggleColors,
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                                            shapes = when (i) {
+                                                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                                LibrarySourceMode.entries.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .semantics { role = Role.RadioButton },
+                                        ) {
+                                            Text(
+                                                text = stringResource(labelRes),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                        }
+                                    }
+                                }
+                                val modeDescRes = when (settings.librarySourceMode) {
+                                    LibrarySourceMode.MANUAL -> R.string.set_library_mode_manual_desc
+                                    LibrarySourceMode.FOLDER -> R.string.set_library_mode_folder_desc
+                                    LibrarySourceMode.ALL_FILES -> R.string.set_library_mode_all_desc
+                                }
+                                Text(
+                                    text = stringResource(modeDescRes),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        },
+                    ) {
+                        Text(stringResource(R.string.set_library_mode_title))
+                    }
+
+                    if (settings.librarySourceMode == LibrarySourceMode.FOLDER) {
+                        val folderDesc = when {
+                            settings.libraryFolderUri.isNullOrBlank() -> stringResource(R.string.set_library_folder_none)
+                            !state.hasFolderAccess -> stringResource(R.string.set_library_folder_lost)
+                            else -> state.folderDisplayName ?: stringResource(R.string.set_library_folder_title)
+                        }
+                        SegmentedListItem(
+                            onClick = { folderPickerLauncher.launch(null) },
+                            shapes = ListItemDefaults.segmentedShapes(index = 1, count = sourceCount),
+                            colors = segmentedColors,
+                            leadingContent = {
+                                Icon(
+                                    imageVector = AsfarIcons.Folder,
+                                    contentDescription = null,
+                                    tint = if (state.hasFolderAccess) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.error
+                                    },
+                                )
+                            },
+                            supportingContent = {
+                                Text(
+                                    text = folderDesc,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            trailingContent = {
+                                if (state.hasFolderAccess) {
+                                    TextButton(
+                                        onClick = viewModel::rescanCurrentSource,
+                                        enabled = !state.isScanningLibrary,
+                                    ) {
+                                        Text(
+                                            text = stringResource(
+                                                if (state.isScanningLibrary) R.string.set_library_scanning
+                                                else R.string.set_library_rescan,
+                                            ),
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = AsfarIcons.ChevronRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            },
+                        ) {
+                            Text(stringResource(R.string.set_library_folder_title))
+                        }
+                    } else if (settings.librarySourceMode == LibrarySourceMode.ALL_FILES) {
+                        SegmentedListItem(
+                            onClick = {
+                                if (!state.hasAllFilesAccess) showAllFilesRationale = true
+                            },
+                            shapes = ListItemDefaults.segmentedShapes(index = 1, count = sourceCount),
+                            colors = segmentedColors,
+                            leadingContent = {
+                                Icon(
+                                    imageVector = AsfarIcons.Folder,
+                                    contentDescription = null,
+                                    tint = if (state.hasAllFilesAccess) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.error
+                                    },
+                                )
+                            },
+                            supportingContent = {
+                                Text(
+                                    text = stringResource(
+                                        if (state.hasAllFilesAccess) R.string.set_library_all_access_granted
+                                        else R.string.set_library_all_access_denied,
+                                    ),
+                                )
+                            },
+                            trailingContent = {
+                                if (state.hasAllFilesAccess) {
+                                    TextButton(
+                                        onClick = viewModel::rescanCurrentSource,
+                                        enabled = !state.isScanningLibrary,
+                                    ) {
+                                        Text(
+                                            text = stringResource(
+                                                if (state.isScanningLibrary) R.string.set_library_scanning
+                                                else R.string.set_library_rescan,
+                                            ),
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = AsfarIcons.ChevronRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            },
+                        ) {
+                            Text(stringResource(R.string.set_library_all_access_title))
+                        }
+                    }
                 }
             }
 
@@ -616,6 +880,30 @@ fun SettingsScreen(
                 Spacer(Modifier.height(24.dp))
             }
         }
+    }
+
+    if (showAllFilesRationale) {
+        AlertDialog(
+            onDismissRequest = { showAllFilesRationale = false },
+            title = { Text(stringResource(R.string.set_library_perm_title)) },
+            text = { Text(stringResource(R.string.set_library_perm_body)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showAllFilesRationale = false
+                        requestAllFilesAccess()
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                ) {
+                    Text(stringResource(R.string.set_library_perm_allow))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAllFilesRationale = false }) {
+                    Text(stringResource(R.string.set_cancel))
+                }
+            },
+        )
     }
 
     if (showLanguageSheet) {

@@ -6,18 +6,24 @@ import android.net.Uri
 import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mnaggarse.asfar.core.database.LibraryScanner
+import com.mnaggarse.asfar.core.database.LibraryStoragePermissions
 import com.mnaggarse.asfar.core.database.repository.LibraryRepository
 import com.mnaggarse.asfar.core.datastore.SettingsRepository
 import com.mnaggarse.asfar.core.model.Book
 import com.mnaggarse.asfar.core.model.BookCollection
 import com.mnaggarse.asfar.core.model.BookFilter
 import com.mnaggarse.asfar.core.model.BookStatus
+import com.mnaggarse.asfar.core.model.LibrarySourceMode
 import com.mnaggarse.asfar.core.model.SortOption
 import com.mnaggarse.asfar.core.model.ViewMode
+import com.mnaggarse.asfar.core.model.isBookVisibleInMode
 import com.mnaggarse.asfar.core.readerengine.PdfEngineManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,10 +31,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.Collections
 import javax.inject.Inject
 
 data class LibraryUiState(
@@ -44,6 +53,11 @@ data class LibraryUiState(
     val searchQuery: String = "",
     val isImporting: Boolean = false,
     val importingCount: Int = 0,
+    val isScanning: Boolean = false,
+    val librarySourceMode: LibrarySourceMode = LibrarySourceMode.MANUAL,
+    val folderDisplayName: String? = null,
+    val needsStoragePermission: Boolean = false,
+    val needsFolderAccess: Boolean = false,
     val selectedBookIds: Set<Long> = emptySet(),
 ) {
     val isSelectionMode: Boolean
@@ -79,6 +93,7 @@ class LibraryViewModel @Inject constructor(
     private val libraryRepository: LibraryRepository,
     private val settingsRepository: SettingsRepository,
     private val pdfEngineManager: PdfEngineManager,
+    private val libraryScanner: LibraryScanner,
 ) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
@@ -86,14 +101,25 @@ class LibraryViewModel @Inject constructor(
     private val activeCollectionId = MutableStateFlow<Long?>(null)
     private val importingCount = MutableStateFlow(0)
     private val selectedBookIds = MutableStateFlow<Set<Long>>(emptySet())
+    private val storageAccessVersion = MutableStateFlow(0)
     private var verifyJob: Job? = null
+    private var enrichJob: Job? = null
     private var lastVerifyElapsedMs: Long = 0L
+    private var isForeground: Boolean = true
+    private val attemptedEnrichUris: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
     private val _events = MutableSharedFlow<LibraryEvent>(extraBufferCapacity = 4)
     val events = _events.asSharedFlow()
 
-    private val displayPrefs = settingsRepository.settings
-        .map { it.viewMode to it.sortOption }
+    private data class DisplayAndSourcePrefs(
+        val viewMode: ViewMode,
+        val sortOption: SortOption,
+        val sourceMode: LibrarySourceMode,
+        val folderUri: String?,
+    )
+
+    private val displayAndSourcePrefs = settingsRepository.settings
+        .map { DisplayAndSourcePrefs(it.viewMode, it.sortOption, it.librarySourceMode, it.libraryFolderUri) }
         .distinctUntilChanged()
 
     private data class QueryAndSelectionState(
@@ -101,16 +127,47 @@ class LibraryViewModel @Inject constructor(
         val collectionId: Long?,
         val importingCount: Int,
         val selectedIds: Set<Long>,
+        val isScanning: Boolean,
+        val storageVersion: Int,
     )
+
+    private val auxState = combine(
+        activeFilter,
+        activeCollectionId,
+        importingCount,
+        selectedBookIds,
+        combine(libraryScanner.isScanning, storageAccessVersion, ::Pair),
+    ) { filter, colId, importing, selectedIds, (scanning, storageVersion) ->
+        QueryAndSelectionState(
+            filter = filter,
+            collectionId = colId,
+            importingCount = importing,
+            selectedIds = selectedIds,
+            isScanning = scanning,
+            storageVersion = storageVersion,
+        )
+    }
 
     val uiState: StateFlow<LibraryUiState> = combine(
         libraryRepository.observeBooks(),
         libraryRepository.observeCollections(),
-        displayPrefs,
+        displayAndSourcePrefs,
         searchQuery,
-        combine(activeFilter, activeCollectionId, importingCount, selectedBookIds, ::QueryAndSelectionState),
-    ) { books, collections, (viewMode, sortOption), query, aux ->
-        val (filter, colId, importing, selectedIds) = aux
+        auxState,
+    ) { rawBooks, collections, prefs, query, aux ->
+        val (viewMode, sortOption, sourceMode, folderUri) = prefs
+        val (filter, colId, importing, selectedIds, scanning, _) = aux
+        val books = rawBooks.filter { isBookVisibleInMode(it, sourceMode, folderUri) }
+        val visibleCollectionCounts = HashMap<Long, Int>()
+        for (book in books) {
+            for (cId in book.collectionIds) {
+                visibleCollectionCounts[cId] = (visibleCollectionCounts[cId] ?: 0) + 1
+            }
+        }
+        val scopedCollections = collections.map { col ->
+            col.copy(bookCount = visibleCollectionCounts[col.id] ?: 0)
+        }
+
         val normQuery = normalizeArabicForSearch(query.trim())
         val filtered = books
             .asSequence()
@@ -152,12 +209,22 @@ class LibraryViewModel @Inject constructor(
             selectedIds.filterTo(LinkedHashSet()) { it in visibleIds }
         }
 
+        val needsAllFilesPerm = sourceMode == LibrarySourceMode.ALL_FILES &&
+            !LibraryStoragePermissions.hasAllFilesAccess(context)
+        val needsFolderAccess = sourceMode == LibrarySourceMode.FOLDER &&
+            !LibraryStoragePermissions.hasPersistedFolderReadAccess(context, folderUri)
+        val folderName = if (sourceMode == LibrarySourceMode.FOLDER) {
+            LibraryStoragePermissions.formatFolderDisplayName(context, folderUri)
+        } else {
+            null
+        }
+
         LibraryUiState(
             isLoading = false,
             allBooks = books,
             visibleBooks = filtered,
             heroBook = hero,
-            collections = collections,
+            collections = scopedCollections,
             viewMode = viewMode,
             sortOption = sortOption,
             activeFilter = filter,
@@ -165,21 +232,111 @@ class LibraryViewModel @Inject constructor(
             searchQuery = query,
             isImporting = importing > 0,
             importingCount = importing,
+            isScanning = scanning,
+            librarySourceMode = sourceMode,
+            folderDisplayName = folderName,
+            needsStoragePermission = needsAllFilesPerm,
+            needsFolderAccess = needsFolderAccess,
             selectedBookIds = validSelectedIds,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryUiState())
 
+    init {
+        viewModelScope.launch {
+            settingsRepository.settings
+                .map { it.librarySourceMode to it.libraryFolderUri }
+                .distinctUntilChanged()
+                .collect { (mode, folderUri) ->
+                    storageAccessVersion.value++
+                    enrichJob?.cancel()
+                    if (mode != LibrarySourceMode.MANUAL) {
+                        libraryScanner.syncSource(mode, folderUri, force = false)
+                        storageAccessVersion.value++
+                        if (isForeground) {
+                            startMetadataEnrichment(mode, folderUri)
+                        }
+                    }
+                }
+        }
+    }
+
     fun verifyLibraryFiles(force: Boolean = false) {
+        isForeground = true
+        storageAccessVersion.value++
         val now = SystemClock.elapsedRealtime()
         if (!force && (verifyJob?.isActive == true || (lastVerifyElapsedMs > 0L && now - lastVerifyElapsedMs < VERIFY_COOLDOWN_MS))) {
+            viewModelScope.launch {
+                val settings = settingsRepository.settings.first()
+                if (settings.librarySourceMode != LibrarySourceMode.MANUAL) {
+                    startMetadataEnrichment(settings.librarySourceMode, settings.libraryFolderUri)
+                }
+            }
             return
         }
         verifyJob?.cancel()
         lastVerifyElapsedMs = now
         verifyJob = viewModelScope.launch {
-            val pruned = libraryRepository.pruneMissingBooks()
+            val settings = settingsRepository.settings.first()
+            val mode = settings.librarySourceMode
+            val folderUri = settings.libraryFolderUri
+            val hasAllFiles = LibraryStoragePermissions.hasAllFilesAccess(context)
+            if (mode != LibrarySourceMode.MANUAL) {
+                libraryScanner.syncSource(mode, folderUri, force = force)
+                storageAccessVersion.value++
+            }
+            val pruned = libraryRepository.pruneMissingBooks(
+                mode = mode,
+                activeFolderUri = folderUri,
+                hasAllFilesAccess = hasAllFiles,
+            )
             if (pruned > 0) {
                 _events.tryEmit(LibraryEvent.PrunedMissingBooks(pruned))
+            }
+            if (isForeground && mode != LibrarySourceMode.MANUAL) {
+                startMetadataEnrichment(mode, folderUri)
+            }
+        }
+    }
+
+    fun pauseEnrichment() {
+        isForeground = false
+        enrichJob?.cancel()
+    }
+
+    private fun startMetadataEnrichment(mode: LibrarySourceMode, folderUri: String?) {
+        if (enrichJob?.isActive == true) return
+        enrichJob = viewModelScope.launch {
+            try {
+                val hasAllFiles = LibraryStoragePermissions.hasAllFilesAccess(context)
+                val candidates = libraryRepository.observeBooks()
+                    .first()
+                    .filter { book ->
+                        isBookVisibleInMode(book, mode, folderUri) &&
+                            book.coverPath == null &&
+                            book.pageCount == 0 &&
+                            book.uri !in attemptedEnrichUris &&
+                            (!book.uri.startsWith("file://") || hasAllFiles)
+                    }
+                    .sortedByDescending { it.lastOpenedAtEpochMs ?: it.addedAtEpochMs }
+
+                for (book in candidates) {
+                    if (!currentCoroutineContext().isActive || !isForeground) break
+                    if (!attemptedEnrichUris.add(book.uri)) continue
+                    val info = pdfEngineManager.extractBookInfo(Uri.parse(book.uri))
+                    if (info.pageCount > 0 || info.coverPath != null || info.author.isNotBlank()) {
+                        libraryRepository.updateDiscoveredMetadata(
+                            bookId = book.id,
+                            author = info.author,
+                            pageCount = info.pageCount,
+                            coverPath = info.coverPath,
+                            fileSizeBytes = info.fileSizeBytes,
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Best-effort enrichment; books remain usable with filename titles.
             }
         }
     }
@@ -207,6 +364,7 @@ class LibraryViewModel @Inject constructor(
                         pageCount = info.pageCount,
                         coverPath = info.coverPath,
                         fileSizeBytes = info.fileSizeBytes,
+                        isManual = true,
                     )
                     if (firstBookId == null && id > 0L) firstBookId = id
                 }

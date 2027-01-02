@@ -102,4 +102,6 @@ data class AppSettings(
     val keepScreenOn: Boolean = true,
     val straightenHighlighter: Boolean = true,
     val annotationAuthor: String = "Asfar",
+    val librarySourceMode: LibrarySourceMode = LibrarySourceMode.MANUAL,
+    val libraryFolderUri: String? = null,
 )

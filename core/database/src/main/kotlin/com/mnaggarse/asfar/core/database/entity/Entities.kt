@@ -41,6 +41,9 @@ data class BookEntity(
     val invertImagesOverride: Boolean? = null,
     val customFgColor: Int? = null,
     val customBgColor: Int? = null,
+    val isManual: Boolean = true,
+    val sourceFolderUri: String? = null,
+    val inAllFiles: Boolean = false,
 )
 
 @Entity(
@@ -122,6 +125,9 @@ fun BookEntity.toDomain(collectionIds: List<Long> = emptyList()): Book = Book(
     customFgColor = customFgColor,
     customBgColor = customBgColor,
     collectionIds = collectionIds,
+    isManual = isManual,
+    sourceFolderUri = sourceFolderUri,
+    inAllFiles = inAllFiles,
 )
 
 fun CollectionEntity.toDomain(bookCount: Int = 0): BookCollection = BookCollection(

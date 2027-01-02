@@ -53,6 +53,9 @@ data class Book(
     val customFgColor: Int? = null,
     val customBgColor: Int? = null,
     val collectionIds: List<Long> = emptyList(),
+    val isManual: Boolean = true,
+    val sourceFolderUri: String? = null,
+    val inAllFiles: Boolean = false,
 ) {
     val progress: Float
         get() = when {

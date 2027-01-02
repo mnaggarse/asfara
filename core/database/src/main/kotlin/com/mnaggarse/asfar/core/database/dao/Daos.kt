@@ -48,6 +48,31 @@ interface BookDao {
     @Query("UPDATE books SET pageCount = :pageCount, title = :title, author = :author, coverPath = :coverPath WHERE id = :bookId")
     suspend fun updateMetadata(bookId: Long, pageCount: Int, title: String, author: String, coverPath: String?)
 
+    @Query("UPDATE books SET pageCount = :pageCount, title = :title, author = :author, coverPath = :coverPath, isManual = :isManual WHERE id = :bookId")
+    suspend fun updateMetadataAndManual(
+        bookId: Long,
+        pageCount: Int,
+        title: String,
+        author: String,
+        coverPath: String?,
+        isManual: Boolean,
+    )
+
+    @Query("UPDATE books SET isManual = :isManual WHERE id = :bookId")
+    suspend fun updateIsManual(bookId: Long, isManual: Boolean)
+
+    @Query("UPDATE books SET sourceFolderUri = :folderUri WHERE id = :bookId")
+    suspend fun updateSourceFolderUri(bookId: Long, folderUri: String?)
+
+    @Query("UPDATE books SET inAllFiles = :inAllFiles WHERE id = :bookId")
+    suspend fun updateInAllFiles(bookId: Long, inAllFiles: Boolean)
+
+    @Query("UPDATE books SET fileSizeBytes = :fileSizeBytes WHERE id = :bookId")
+    suspend fun updateFileSize(bookId: Long, fileSizeBytes: Long)
+
+    @Query("UPDATE books SET uri = :uri WHERE id = :bookId")
+    suspend fun updateBookUri(bookId: Long, uri: String)
+
     @Query("UPDATE books SET coverPath = :coverPath WHERE id = :bookId")
     suspend fun updateCoverPath(bookId: Long, coverPath: String?)
 

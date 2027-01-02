@@ -11,6 +11,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.mnaggarse.asfar.core.model.AnnotationPreferences
 import com.mnaggarse.asfar.core.model.AppLanguage
 import com.mnaggarse.asfar.core.model.AppSettings
+import com.mnaggarse.asfar.core.model.LibrarySourceMode
 import com.mnaggarse.asfar.core.model.PageColorMode
 import com.mnaggarse.asfar.core.model.PageScrollMode
 import com.mnaggarse.asfar.core.model.PalettePreset
@@ -52,6 +53,8 @@ interface SettingsRepository {
     suspend fun setKeepScreenOn(enabled: Boolean)
     suspend fun setStraightenHighlighter(enabled: Boolean)
     suspend fun setAnnotationAuthor(author: String)
+    suspend fun setLibrarySourceMode(mode: LibrarySourceMode)
+    suspend fun setLibraryFolderUri(uri: String?)
     suspend fun saveAnnotationPrefs(prefs: AnnotationPreferences)
 }
 
@@ -75,6 +78,8 @@ class DataStoreSettingsRepository @Inject constructor(
         val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
         val STRAIGHTEN_HIGHLIGHTER = booleanPreferencesKey("straighten_highlighter")
         val ANNOT_AUTHOR = stringPreferencesKey("annotation_author")
+        val LIBRARY_SOURCE_MODE = stringPreferencesKey("library_source_mode")
+        val LIBRARY_FOLDER_URI = stringPreferencesKey("library_folder_uri")
         val ANNOT_PREFS_JSON = stringPreferencesKey("annotation_prefs_json")
     }
 
@@ -101,6 +106,8 @@ class DataStoreSettingsRepository @Inject constructor(
                 keepScreenOn = p[Keys.KEEP_SCREEN_ON] ?: true,
                 straightenHighlighter = p[Keys.STRAIGHTEN_HIGHLIGHTER] ?: true,
                 annotationAuthor = p[Keys.ANNOT_AUTHOR]?.takeIf { it.isNotBlank() } ?: "Asfar",
+                librarySourceMode = p[Keys.LIBRARY_SOURCE_MODE].enumOr(LibrarySourceMode.MANUAL),
+                libraryFolderUri = p[Keys.LIBRARY_FOLDER_URI]?.takeIf { it.isNotBlank() },
             )
         }
         .distinctUntilChanged()
@@ -169,6 +176,18 @@ class DataStoreSettingsRepository @Inject constructor(
     override suspend fun setAnnotationAuthor(author: String) {
         val clean = author.trim().ifBlank { "Asfar" }
         context.asfarDataStore.edit { it[Keys.ANNOT_AUTHOR] = clean }
+    }
+
+    override suspend fun setLibrarySourceMode(mode: LibrarySourceMode) {
+        context.asfarDataStore.edit { it[Keys.LIBRARY_SOURCE_MODE] = mode.name }
+    }
+
+    override suspend fun setLibraryFolderUri(uri: String?) {
+        context.asfarDataStore.edit { prefs ->
+            val clean = uri?.trim().orEmpty()
+            if (clean.isEmpty()) prefs.remove(Keys.LIBRARY_FOLDER_URI)
+            else prefs[Keys.LIBRARY_FOLDER_URI] = clean
+        }
     }
 
     override suspend fun saveAnnotationPrefs(prefs: AnnotationPreferences) {

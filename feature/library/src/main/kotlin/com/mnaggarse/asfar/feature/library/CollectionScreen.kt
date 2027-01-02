@@ -61,8 +61,10 @@ import com.mnaggarse.asfar.core.designsystem.components.AsfarEmptyState
 import com.mnaggarse.asfar.core.designsystem.icons.AsfarIcons
 import com.mnaggarse.asfar.core.model.Book
 import com.mnaggarse.asfar.core.model.BookCollection
+import com.mnaggarse.asfar.core.model.LibrarySourceMode
 import com.mnaggarse.asfar.core.model.SortOption
 import com.mnaggarse.asfar.core.model.ViewMode
+import com.mnaggarse.asfar.core.model.isBookVisibleInMode
 import com.mnaggarse.asfar.core.readerengine.di.ReaderIoScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -105,8 +107,15 @@ class CollectionViewModel @Inject constructor(
     private val collectionId: Long = savedStateHandle.get<Long>("collectionId") ?: -1L
     private val selectedBookIds = MutableStateFlow<Set<Long>>(emptySet())
 
+    private data class CollectionDisplayPrefs(
+        val viewMode: ViewMode,
+        val sortOption: SortOption,
+        val sourceMode: LibrarySourceMode,
+        val folderUri: String?,
+    )
+
     private val displayPrefs = settingsRepository.settings
-        .map { it.viewMode to it.sortOption }
+        .map { CollectionDisplayPrefs(it.viewMode, it.sortOption, it.librarySourceMode, it.libraryFolderUri) }
         .distinctUntilChanged()
 
     val uiState: StateFlow<CollectionUiState> = combine(
@@ -114,10 +123,11 @@ class CollectionViewModel @Inject constructor(
         libraryRepository.observeBooks(),
         displayPrefs,
         selectedBookIds,
-    ) { collections, allBooks, (viewMode, sortOption), selectedIds ->
+    ) { collections, allBooks, prefs, selectedIds ->
+        val (viewMode, sortOption, sourceMode, folderUri) = prefs
         val current = collections.firstOrNull { it.id == collectionId }
         val filtered = allBooks
-            .filter { collectionId in it.collectionIds }
+            .filter { collectionId in it.collectionIds && isBookVisibleInMode(it, sourceMode, folderUri) }
             .let { list ->
                 when (sortOption) {
                     SortOption.RECENT -> list.sortedByDescending { it.lastOpenedAtEpochMs ?: it.addedAtEpochMs }

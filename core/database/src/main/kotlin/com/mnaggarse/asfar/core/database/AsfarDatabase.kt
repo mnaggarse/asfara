@@ -19,7 +19,7 @@ import com.mnaggarse.asfar.core.database.entity.CollectionEntity
         BookCollectionCrossRef::class,
         BookmarkEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class AsfarDatabase : RoomDatabase() {
@@ -32,6 +32,14 @@ abstract class AsfarDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE books ADD COLUMN scrollAnchorPage INTEGER")
                 db.execSQL("ALTER TABLE books ADD COLUMN scrollOffsetFraction REAL NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE books ADD COLUMN isManual INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE books ADD COLUMN sourceFolderUri TEXT")
+                db.execSQL("ALTER TABLE books ADD COLUMN inAllFiles INTEGER NOT NULL DEFAULT 0")
             }
         }
     }

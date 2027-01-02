@@ -19,9 +19,12 @@ import com.mnaggarse.asfar.core.model.Book
 import com.mnaggarse.asfar.core.model.BookCollection
 import com.mnaggarse.asfar.core.model.Bookmark
 import com.mnaggarse.asfar.core.model.CropSettings
+import com.mnaggarse.asfar.core.model.LibrarySourceMode
 import com.mnaggarse.asfar.core.model.PageScrollMode
 import com.mnaggarse.asfar.core.model.ReaderThemeConfig
 import com.mnaggarse.asfar.core.model.ReadingDirection
+import com.mnaggarse.asfar.core.model.canonicalBookKey
+import com.mnaggarse.asfar.core.model.isBookVisibleInMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -32,6 +35,19 @@ import java.io.File
 import java.io.FileNotFoundException
 import javax.inject.Inject
 import javax.inject.Singleton
+
+data class DiscoveredBookFile(
+    val uri: String,
+    val title: String,
+    val fileSizeBytes: Long,
+    val lastModifiedMs: Long,
+)
+
+data class LibrarySyncResult(
+    val discoveredCount: Int,
+    val newlyAddedCount: Int,
+    val permissionMissing: Boolean = false,
+)
 
 interface LibraryRepository {
     fun observeBooks(): Flow<List<Book>>
@@ -47,7 +63,21 @@ interface LibraryRepository {
         pageCount: Int,
         coverPath: String?,
         fileSizeBytes: Long,
+        isManual: Boolean = true,
     ): Long
+    suspend fun syncDiscoveredBooks(
+        mode: LibrarySourceMode,
+        folderUri: String?,
+        discovered: List<DiscoveredBookFile>,
+        canReadFilePaths: Boolean,
+    ): LibrarySyncResult
+    suspend fun updateDiscoveredMetadata(
+        bookId: Long,
+        author: String,
+        pageCount: Int,
+        coverPath: String?,
+        fileSizeBytes: Long,
+    )
     suspend fun updateProgress(
         bookId: Long,
         pageIndex: Int,
@@ -61,7 +91,11 @@ interface LibraryRepository {
     suspend fun updateColorPrefs(bookId: Long, config: ReaderThemeConfig)
     suspend fun removeBook(bookId: Long, revokePermission: Boolean = true)
     suspend fun removeBooks(bookIds: Collection<Long>, revokePermission: Boolean = true)
-    suspend fun pruneMissingBooks(): Int
+    suspend fun pruneMissingBooks(
+        mode: LibrarySourceMode = LibrarySourceMode.MANUAL,
+        activeFolderUri: String? = null,
+        hasAllFilesAccess: Boolean = false,
+    ): Int
     suspend fun createCollection(name: String): Long
     suspend fun deleteCollection(collectionId: Long)
     suspend fun setBookInCollection(bookId: Long, collectionId: Long, included: Boolean)
@@ -112,8 +146,15 @@ class RoomLibraryRepository @Inject constructor(
         pageCount: Int,
         coverPath: String?,
         fileSizeBytes: Long,
+        isManual: Boolean,
     ): Long = withContext(Dispatchers.IO) {
+        val canonicalKey = canonicalBookKey(uri)
         val existing = bookDao.getBookByUri(uri)
+            ?: if (canonicalKey.isNotEmpty()) {
+                bookDao.getAllBooksOnce().firstOrNull { canonicalBookKey(it.uri) == canonicalKey }
+            } else {
+                null
+            }
         if (existing != null) {
             val resolvedCover = coverPath ?: existing.coverPath
             if (coverPath != null && existing.coverPath != null && existing.coverPath != coverPath) {
@@ -121,13 +162,25 @@ class RoomLibraryRepository @Inject constructor(
             }
             // Preserve a custom renamed title when re-importing an existing book.
             val resolvedTitle = existing.title.ifBlank { title.ifBlank { "Untitled PDF" } }
-            bookDao.updateMetadata(
+            val resolvedManual = existing.isManual || isManual
+            bookDao.updateMetadataAndManual(
                 bookId = existing.id,
                 pageCount = if (pageCount > 0) pageCount else existing.pageCount,
                 title = resolvedTitle,
                 author = author.ifBlank { existing.author },
                 coverPath = resolvedCover,
+                isManual = resolvedManual,
             )
+            // When the user manually re-picks a file via SAF whose old URI was a file:// path
+            // without all-files access, upgrade the stored URI so it stays readable.
+            if (isManual &&
+                existing.uri != uri &&
+                existing.uri.startsWith("file://") &&
+                !uri.startsWith("file://") &&
+                bookDao.getBookByUri(uri) == null
+            ) {
+                bookDao.updateBookUri(existing.id, uri)
+            }
             existing.id
         } else {
             val entity = BookEntity(
@@ -138,9 +191,138 @@ class RoomLibraryRepository @Inject constructor(
                 coverPath = coverPath,
                 fileSizeBytes = fileSizeBytes,
                 addedAtEpochMs = System.currentTimeMillis(),
+                isManual = isManual,
             )
             val insertedId = bookDao.insertBook(entity)
             if (insertedId > 0L) insertedId else bookDao.getBookByUri(uri)?.id ?: -1L
+        }
+    }
+
+    override suspend fun syncDiscoveredBooks(
+        mode: LibrarySourceMode,
+        folderUri: String?,
+        discovered: List<DiscoveredBookFile>,
+        canReadFilePaths: Boolean,
+    ): LibrarySyncResult = withContext(Dispatchers.IO) {
+        if (mode == LibrarySourceMode.MANUAL) {
+            return@withContext LibrarySyncResult(discoveredCount = 0, newlyAddedCount = 0)
+        }
+        val cleanFolderUri = folderUri?.trim()?.takeIf { it.isNotEmpty() }
+        if (mode == LibrarySourceMode.FOLDER && cleanFolderUri == null) {
+            return@withContext LibrarySyncResult(discoveredCount = 0, newlyAddedCount = 0)
+        }
+
+        val now = System.currentTimeMillis()
+        val dedupedByKey = LinkedHashMap<String, DiscoveredBookFile>(discovered.size)
+        for (item in discovered) {
+            val key = canonicalBookKey(item.uri)
+            if (key.isEmpty()) continue
+            dedupedByKey.putIfAbsent(key, item)
+        }
+
+        var newlyAdded = 0
+        database.withTransaction {
+            val allExisting = bookDao.getAllBooksOnce()
+            val existingByKey = HashMap<String, BookEntity>(allExisting.size)
+            val existingUris = HashSet<String>(allExisting.size)
+            for (entity in allExisting) {
+                existingUris.add(entity.uri)
+                val key = canonicalBookKey(entity.uri)
+                if (key.isNotEmpty()) {
+                    existingByKey.putIfAbsent(key, entity)
+                }
+            }
+
+            for ((key, item) in dedupedByKey) {
+                val existing = existingByKey[key]
+                if (existing != null) {
+                    when (mode) {
+                        LibrarySourceMode.FOLDER -> {
+                            if (existing.sourceFolderUri != cleanFolderUri) {
+                                bookDao.updateSourceFolderUri(existing.id, cleanFolderUri)
+                            }
+                            if (!existing.isManual &&
+                                existing.uri.startsWith("file://") &&
+                                !canReadFilePaths &&
+                                item.uri !in existingUris
+                            ) {
+                                bookDao.updateBookUri(existing.id, item.uri)
+                                existingUris.add(item.uri)
+                            }
+                        }
+                        LibrarySourceMode.ALL_FILES -> {
+                            if (!existing.inAllFiles) {
+                                bookDao.updateInAllFiles(existing.id, true)
+                            }
+                        }
+                        LibrarySourceMode.MANUAL -> Unit
+                    }
+                    if (existing.fileSizeBytes <= 0L && item.fileSizeBytes > 0L) {
+                        bookDao.updateFileSize(existing.id, item.fileSizeBytes)
+                    }
+                } else {
+                    val addedAt = item.lastModifiedMs.takeIf { it in 1L..now } ?: now
+                    val entity = BookEntity(
+                        uri = item.uri,
+                        title = item.title.ifBlank { "Untitled PDF" },
+                        fileSizeBytes = item.fileSizeBytes.coerceAtLeast(0L),
+                        addedAtEpochMs = addedAt,
+                        isManual = false,
+                        sourceFolderUri = if (mode == LibrarySourceMode.FOLDER) cleanFolderUri else null,
+                        inAllFiles = mode == LibrarySourceMode.ALL_FILES,
+                    )
+                    val insertedId = bookDao.insertBook(entity)
+                    if (insertedId > 0L) {
+                        newlyAdded++
+                        existingUris.add(item.uri)
+                    }
+                }
+            }
+
+            // Clear stale source flags for books no longer present in the scanned source.
+            val seenKeys = dedupedByKey.keys
+            for (entity in allExisting) {
+                val key = canonicalBookKey(entity.uri)
+                if (key in seenKeys) continue
+                when (mode) {
+                    LibrarySourceMode.FOLDER -> {
+                        if (entity.sourceFolderUri == cleanFolderUri) {
+                            bookDao.updateSourceFolderUri(entity.id, null)
+                        }
+                    }
+                    LibrarySourceMode.ALL_FILES -> {
+                        if (entity.inAllFiles) {
+                            bookDao.updateInAllFiles(entity.id, false)
+                        }
+                    }
+                    LibrarySourceMode.MANUAL -> Unit
+                }
+            }
+        }
+        LibrarySyncResult(discoveredCount = dedupedByKey.size, newlyAddedCount = newlyAdded)
+    }
+
+    override suspend fun updateDiscoveredMetadata(
+        bookId: Long,
+        author: String,
+        pageCount: Int,
+        coverPath: String?,
+        fileSizeBytes: Long,
+    ) = withContext(Dispatchers.IO) {
+        val existing = bookDao.getBookById(bookId) ?: return@withContext
+        val resolvedCover = coverPath ?: existing.coverPath
+        if (coverPath != null && existing.coverPath != null && existing.coverPath != coverPath) {
+            deleteCoverIfOwned(existing.coverPath)
+        }
+        bookDao.updateMetadata(
+            bookId = existing.id,
+            pageCount = if (pageCount > 0) pageCount else existing.pageCount,
+            title = existing.title,
+            author = existing.author.ifBlank { author },
+            coverPath = resolvedCover,
+        )
+        if (existing.fileSizeBytes <= 0L && fileSizeBytes > 0L) {
+            bookDao.updateFileSize(existing.id, fileSizeBytes)
         }
     }
 
@@ -234,6 +416,8 @@ class RoomLibraryRepository @Inject constructor(
     }
 
     private fun releaseBookUriPermission(uriString: String) {
+        // Avoid disturbing SAF folder tree grants when releasing a single book URI.
+        if (!uriString.startsWith("content://") || "/tree/" in uriString) return
         val uri = Uri.parse(uriString)
         val both = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         runCatching {
@@ -256,16 +440,26 @@ class RoomLibraryRepository @Inject constructor(
     }
 
     /**
-     * Checks each stored book URI and automatically removes entries whose original PDF
-     * definitively no longer exists in storage (cleaning up cached covers too).
+     * Checks each stored book URI relevant to the active source mode and automatically removes
+     * entries whose original PDF definitively no longer exists in storage (cleaning up cached covers too).
+     * Books from inactive modes or `file://` URIs without all-files access are never pruned.
      */
-    override suspend fun pruneMissingBooks(): Int = withContext(Dispatchers.IO) {
+    override suspend fun pruneMissingBooks(
+        mode: LibrarySourceMode,
+        activeFolderUri: String?,
+        hasAllFilesAccess: Boolean,
+    ): Int = withContext(Dispatchers.IO) {
         var removed = 0
         val allBooks = bookDao.getAllBooksOnce()
         for (book in allBooks) {
-            val missing = isDefinitivelyMissing(Uri.parse(book.uri))
+            val domain = book.toDomain()
+            if (!isBookVisibleInMode(domain, mode, activeFolderUri)) continue
+            val uri = Uri.parse(book.uri)
+            // Do not falsely treat file:// paths as missing if storage permission is revoked.
+            if (uri.scheme == "file" && !hasAllFilesAccess) continue
+            val missing = isDefinitivelyMissing(uri)
             if (missing) {
-                removeBook(book.id, revokePermission = true)
+                removeBook(book.id, revokePermission = book.isManual)
                 removed++
             }
         }

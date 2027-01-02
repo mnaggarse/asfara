@@ -24,7 +24,7 @@ object DatabaseModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): AsfarDatabase =
         Room.databaseBuilder(context, AsfarDatabase::class.java, "asfar.db")
-            .addMigrations(AsfarDatabase.MIGRATION_1_2)
+            .addMigrations(AsfarDatabase.MIGRATION_1_2, AsfarDatabase.MIGRATION_2_3)
             .build()
 
     @Provides
