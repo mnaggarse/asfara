@@ -652,4 +652,223 @@ class ScannedTextBoxDetectorTest {
             assertTrue("Line $idx must include baseline and lower tashkeel", line.maxOf { it.rect.bottom } >= (by + 12f) / h)
         }
     }
+
+    @Test
+    fun keepsShortSubheadingLineLikeAmmaBaadSeparateAndAttachesItsOwnHamza() {
+        // Mirrors real page geometry where a narrow 2-word line ("أما بعد:", ~88px wide out of ~1020px
+        // column, narrower than a single strip) sits between dense full-width Arabic lines.
+        val w = 1280
+        val h = 1800
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x111111
+
+        fun drawFullVowelizedLine(by: Int) {
+            for (wr in listOf(130..360, 380..610, 630..860, 880..1130)) {
+                fillRect(pixels, w, h, wr.first, by, wr.last, by + 5, ink)
+                fillRect(pixels, w, h, wr.first + 35, by - 24, wr.first + 39, by, ink)
+                fillRect(pixels, w, h, wr.first + 130, by - 20, wr.first + 134, by, ink)
+                fillRect(pixels, w, h, wr.first + 80, by + 6, wr.first + 86, by + 15, ink)
+            }
+            for (x in 145..1115 step 26) {
+                fillRect(pixels, w, h, x, by - 28, x + 7, by - 18, ink)
+            }
+        }
+
+        // Line 0: full-width line ending above "أما بعد:" (bottom ~356)
+        drawFullVowelizedLine(340)
+
+        // Line 1: very short 2-word RTL line ("أما بعد:", x=982..1070, width=89px < 1 strip!)
+        // Detached hamza above alif at y=386..392 (2px white gap above alif stem at y=395..424)
+        fillRect(pixels, w, h, 1064, 386, 1068, 392, ink)
+        // Word "أما": alif (1064..1068, y=395..424) + 1px intra-word gap + "ما" (1036..1062)
+        fillRect(pixels, w, h, 1064, 395, 1068, 424, ink)
+        fillRect(pixels, w, h, 1036, 418, 1062, 424, ink)
+        fillRect(pixels, w, h, 1036, 396, 1040, 424, ink)
+        // 10px word space, then word "بعد:" (x=984..1025) with dot below 'ب' and attached colon
+        fillRect(pixels, w, h, 989, 418, 1025, 424, ink)
+        fillRect(pixels, w, h, 1004, 408, 1012, 418, ink)
+        fillRect(pixels, w, h, 1018, 426, 1022, 428, ink)
+        fillRect(pixels, w, h, 984, 411, 987, 414, ink)
+        fillRect(pixels, w, h, 984, 420, 987, 423, ink)
+
+        // Lines 2 & 3: full-width body lines below (baselines 500, 568 -> pitch = 68px)
+        drawFullVowelizedLine(500)
+        drawFullVowelizedLine(568)
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        val lines = boxes.groupBy { Triple(it.bandIndex, it.columnLeft, it.lineIndex) }
+            .values
+            .sortedBy { grp -> grp.minOf { it.rect.top } }
+
+        assertEquals("Expected 4 distinct lines (short 'أما بعد:' must not merge into line above), got: ${lines.size}", 4, lines.size)
+        val lineAbove = lines[0]
+        val ammaBaad = lines[1]
+        assertTrue(
+            "Line above must end before 'أما بعد:', got bottomPx=${lineAbove.maxOf { it.rect.bottom } * h}",
+            lineAbove.maxOf { it.rect.bottom } * h <= 362f,
+        )
+        assertEquals("Expected 2 words on 'أما بعد:', got: $ammaBaad", 2, ammaBaad.size)
+        assertTrue(
+            "'أما بعد:' must absorb its own detached hamza at y=386, got topPx=${ammaBaad.minOf { it.rect.top } * h}",
+            ammaBaad.minOf { it.rect.top } * h <= 388f,
+        )
+        assertTrue(ammaBaad.minOf { it.rect.left } >= 975f / w)
+    }
+
+    @Test
+    fun keepsShortParagraphEndLineAndSuppressesFootnoteRuleBelowIt() {
+        // Mirrors real genealogy/footnote layout: full-width lines -> short paragraph-end line
+        // ("معد بن عدنان(٣).", ~21% column width, 10px white gap below previous line) ->
+        // 1/3-width tilted footnote separator rule -> full-width footnote lines.
+        val w = 1280
+        val h = 1800
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x111111
+
+        fun drawFullLine(by: Int) {
+            for (wr in listOf(120..350, 370..600, 620..850, 870..1130)) {
+                fillRect(pixels, w, h, wr.first, by, wr.last, by + 6, ink)
+                fillRect(pixels, w, h, wr.first + 40, by - 24, wr.first + 44, by, ink)
+                fillRect(pixels, w, h, wr.first + 95, by + 7, wr.first + 101, by + 18, ink)
+            }
+        }
+
+        // Two full-width body lines (baselines 400 and 468, bottom ~487)
+        drawFullLine(400)
+        drawFullLine(468)
+
+        // Short 3-word paragraph-end line on right side (x=910..1130, baseline 535, top=502, bottom=544)
+        for (wr in listOf(910..975, 990..1035, 1050..1130)) {
+            fillRect(pixels, w, h, wr.first, 535, wr.last, 540, ink)
+            fillRect(pixels, w, h, wr.first + 20, 504, wr.first + 24, 535, ink)
+        }
+        // Detached lower kasra under short line at y=544..548 (3px gap)
+        fillRect(pixels, w, h, 1075, 544, 1082, 548, ink)
+
+        // Gently tilted 2px footnote separator rule on the right (~25% of page width, x=810..1130)
+        // with a 1px scan dropout in the middle, sitting between body and footnotes at y=596..599
+        for (x in 810..1130) {
+            if (x == 960) continue // 1px binarization dropout
+            val ry = 596 + ((x - 810) * 2) / 321
+            fillRect(pixels, w, h, x, ry, x, ry + 1, ink)
+        }
+
+        // Two full-width footnote lines below the rule (baselines 648 and 708)
+        drawFullLine(648)
+        drawFullLine(708)
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        val lines = boxes.groupBy { Triple(it.bandIndex, it.columnLeft, it.lineIndex) }
+            .values
+            .sortedBy { grp -> grp.minOf { it.rect.top } }
+
+        assertEquals("Expected 5 text lines (2 body + 1 short end + 2 footnote, zero rule lines), got: ${lines.size}", 5, lines.size)
+        val secondBody = lines[1]
+        val shortEnd = lines[2]
+        val firstFootnote = lines[3]
+
+        assertTrue(
+            "Second body line must not absorb short paragraph-end line, got bottomPx=${secondBody.maxOf { it.rect.bottom } * h}",
+            secondBody.maxOf { it.rect.bottom } * h <= 492f,
+        )
+        assertEquals("Short paragraph-end line must keep its 3 words", 3, shortEnd.size)
+        assertTrue(
+            "Short line must include its lower kasra without extending to footnote rule, got bottomPx=${shortEnd.maxOf { it.rect.bottom } * h}",
+            shortEnd.maxOf { it.rect.bottom } * h in 547f..560f,
+        )
+        assertTrue(
+            "First footnote line must start below footnote rule, got topPx=${firstFootnote.minOf { it.rect.top } * h}",
+            firstFootnote.minOf { it.rect.top } * h >= 615f,
+        )
+    }
+
+    @Test
+    fun suppressesFootnoteRuleDirectlyBelowFullWidthLineWhilePreservingKashidaWord() {
+        // Mirrors Case 2: full-width body line right above a 1/4-page footnote separator rule
+        // (~24% of page width), plus a body word stretched with a long thin Arabic kashida ("بــــــــاب").
+        val w = 1280
+        val h = 1800
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x111111
+
+        // Line 0: contains a word with a 215px thin kashida connector bounded by letter stems & dot
+        fillRect(pixels, w, h, 140, 250, 360, 256, ink)
+        fillRect(pixels, w, h, 140, 226, 146, 256, ink) // left 'ا'/'ب' stem
+        fillRect(pixels, w, h, 354, 236, 360, 256, ink) // right 'ب' tooth
+        fillRect(pixels, w, h, 350, 260, 356, 265, ink) // dot below 'ب'
+        for (wr in listOf(385..620, 645..880, 905..1130)) {
+            fillRect(pixels, w, h, wr.first, 244, wr.last, 258, ink)
+        }
+
+        // Line 1: last body line before footnote separator (y=290..335)
+        for (wr in listOf(140..370, 395..630, 655..890, 915..1130)) {
+            fillRect(pixels, w, h, wr.first, 314, wr.last, 322, ink)
+            fillRect(pixels, w, h, wr.first + 45, 290, wr.first + 49, 314, ink)
+            fillRect(pixels, w, h, wr.first + 110, 323, wr.first + 116, 335, ink)
+        }
+
+        // Footnote separator rule 26px below Line 1 (x=825..1130, width=306px = 23.9% of w < old 28%!)
+        fillRect(pixels, w, h, 825, 362, 1130, 364, ink)
+
+        // Line 2: first footnote line (y=390..434)
+        for (wr in listOf(140..370, 395..630, 655..890, 915..1130)) {
+            fillRect(pixels, w, h, wr.first, 414, wr.last, 422, ink)
+            fillRect(pixels, w, h, wr.first + 50, 390, wr.first + 54, 414, ink)
+            fillRect(pixels, w, h, wr.first + 100, 423, wr.first + 106, 434, ink)
+        }
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        val lines = boxes.groupBy { Triple(it.bandIndex, it.columnLeft, it.lineIndex) }
+            .values
+            .sortedBy { grp -> grp.minOf { it.rect.top } }
+
+        assertEquals("Expected 3 text lines with footnote rule completely ignored, got: ${lines.size}", 3, lines.size)
+        // Kashida word on Line 0 must stay intact as 1 unbroken word spanning 140..360
+        assertEquals("Line 0 must preserve all 4 words including stretched kashida word", 4, lines[0].size)
+        val kashidaWord = lines[0].minBy { it.rect.left }
+        assertTrue(kashidaWord.rect.left <= 142f / w && kashidaWord.rect.right >= 358f / w)
+
+        // Line 1 (last body line) must stop at ~336px and NEVER stretch down to the footnote rule at y=364
+        val lastBodyBottomPx = lines[1].maxOf { it.rect.bottom } * h
+        assertTrue("Last body line must not absorb footnote separator rule, got bottomPx=$lastBodyBottomPx", lastBodyBottomPx <= 340f)
+    }
+
+    @Test
+    fun separatesShortParagraphEndLineWhenUpperLineLeftDescendersOverlapVertically() {
+        // Zero global empty row between full-width Line 1 and short RTL Line 2: Line 1's lower
+        // descenders/kasras on the left half (x=130..680) reach y=506 while short Line 2's
+        // ascenders on the right (x=930..1120) start at y=500.
+        val w = 1280
+        val h = 1800
+        val pixels = blankPage(w, h, 0xFFFFFF)
+        val ink = 0x111111
+
+        // Line 0 & Line 1: full-width lines (baselines 400 and 468)
+        for (by in listOf(400, 468)) {
+            for (wr in listOf(120..350, 375..610, 635..870, 895..1120)) {
+                fillRect(pixels, w, h, wr.first, by, wr.last, by + 12, ink)
+                fillRect(pixels, w, h, wr.first + 40, by - 18, wr.first + 45, by, ink)
+            }
+        }
+        // Heavy lower descenders/tashkeel under Line 1 across left/middle strips (reaching y=506!)
+        for (x in 135..760 step 24) {
+            fillRect(pixels, w, h, x, 481, x + 7, 506, ink)
+        }
+
+        // Short Line 2 on right side (x=940..1120, ascenders y=500..535 overlapping y=500..506, baseline 536..547)
+        fillRect(pixels, w, h, 940, 536, 1020, 547, ink)
+        fillRect(pixels, w, h, 1038, 536, 1120, 547, ink)
+        fillRect(pixels, w, h, 980, 500, 985, 536, ink)
+        fillRect(pixels, w, h, 1090, 500, 1095, 536, ink)
+
+        val boxes = detector.detectFromArgb(pixels, w, h)
+        val lines = boxes.groupBy { Triple(it.bandIndex, it.columnLeft, it.lineIndex) }
+            .values
+            .sortedBy { grp -> grp.minOf { it.rect.top } }
+
+        assertEquals("Expected 3 distinct lines despite Y-overlap with left-side descenders, got: ${lines.size}", 3, lines.size)
+        assertEquals(2, lines[2].size)
+        assertTrue(lines[2].minOf { it.rect.left } >= 930f / w)
+        assertTrue("Line 1 must not stretch down to Line 2 baseline", lines[1].maxOf { it.rect.bottom } * h <= 512f)
+    }
 }
