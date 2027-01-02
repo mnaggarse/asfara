@@ -1,15 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project version="4">
   <component name="CompilerConfiguration">
-    <bytecodeTargetLevel target="11">
-      <module name="Asfar.app" target="25" />
-      <module name="Asfar.core.database" target="25" />
-      <module name="Asfar.core.datastore" target="25" />
-      <module name="Asfar.core.designsystem" target="25" />
-      <module name="Asfar.core.reader-engine" target="25" />
-      <module name="Asfar.feature.library" target="25" />
-      <module name="Asfar.feature.reader" target="25" />
-      <module name="Asfar.feature.settings" target="25" />
-    </bytecodeTargetLevel>
+    <bytecodeTargetLevel target="11" />
   </component>
 </project>
