@@ -372,6 +372,8 @@ class ReaderViewModel @Inject constructor(
                 }
                 val initialDims = mutableMapOf<Int, PageDimensions>()
                 val initialSmartCrops = mutableMapOf<Int, NormalizedRect>()
+                val initialAnnots = mutableListOf<PdfAnnotation>()
+                val initialLoadedAnnotPages = mutableSetOf<Int>()
                 for (page in pagesToPreload) {
                     initialDims[page] = runSafelyOrNull {
                         result.session.getPageDimensions(page)
@@ -381,7 +383,18 @@ class ReaderViewModel @Inject constructor(
                         if (smart == null) failedSmartCropPages.add(page)
                         initialSmartCrops[page] = smart ?: fullPageRect
                     }
+                    runSafelyOrNull { result.session.getAnnotations(page) }?.let { annots ->
+                        initialLoadedAnnotPages.add(page)
+                        initialAnnots.addAll(annots)
+                    }
                 }
+                val sortedInitialAnnots = initialAnnots.sortedWith(compareBy({ it.pageIndex }, { it.objNum }))
+
+                outlineLoaded = false
+                fullAnnotationsLoaded = false
+                textSupportChecked = false
+                loadedAnnotationPages.clear()
+                loadedAnnotationPages.addAll(initialLoadedAnnotPages)
 
                 _uiState.update {
                     it.copy(
@@ -394,6 +407,8 @@ class ReaderViewModel @Inject constructor(
                         scrollOffsetFraction = initialOffsetFraction,
                         pageDimensions = initialDims,
                         smartCrops = initialSmartCrops,
+                        allAnnotations = sortedInitialAnnots,
+                        annotationsByPage = sortedInitialAnnots.groupBy { a -> a.pageIndex },
                     )
                 }
                 libraryRepository.updateProgress(
@@ -402,10 +417,6 @@ class ReaderViewModel @Inject constructor(
                     scrollAnchorPage = initialAnchorPage,
                     scrollOffsetFraction = initialOffsetFraction,
                 )
-                outlineLoaded = false
-                fullAnnotationsLoaded = false
-                textSupportChecked = false
-                loadedAnnotationPages.clear()
                 prefetchAround(initialPage, immediate = true)
                 scheduleDeferredMetadata(initialPage)
             }
@@ -442,12 +453,14 @@ class ReaderViewModel @Inject constructor(
     private fun scheduleDeferredMetadata(initialPage: Int) {
         val s = session ?: return
         viewModelScope.launch {
-            renderScheduler.enqueue(
-                key = "meta:page_annots:$initialPage",
-                pageIndex = initialPage,
-                priority = RenderPriority.METADATA,
-            ) {
-                loadAnnotationsForPageLocked(s, initialPage)
+            if (!fullAnnotationsLoaded && initialPage !in loadedAnnotationPages) {
+                renderScheduler.enqueue(
+                    key = "meta:page_annots:$initialPage",
+                    pageIndex = initialPage,
+                    priority = RenderPriority.VISIBLE_PREVIEW,
+                ) {
+                    loadAnnotationsForPageLocked(s, initialPage)
+                }
             }
             renderScheduler.enqueue(
                 key = "meta:outline",
@@ -1119,6 +1132,15 @@ class ReaderViewModel @Inject constructor(
         prefetchJob?.cancel()
         prefetchJob = viewModelScope.launch {
             renderScheduler.updateFocusPage(centerPage)
+            if (!fullAnnotationsLoaded && centerPage !in loadedAnnotationPages) {
+                renderScheduler.enqueue(
+                    key = "meta:page_annots:$centerPage",
+                    pageIndex = centerPage,
+                    priority = RenderPriority.VISIBLE_PREVIEW,
+                ) {
+                    loadAnnotationsForPageLocked(s, centerPage)
+                }
+            }
             if (!immediate) {
                 delay(90L)
                 if (isScrubbing) return@launch
@@ -1134,18 +1156,17 @@ class ReaderViewModel @Inject constructor(
                 .map { centerPage + it }
                 .filter { it in 0 until count }
 
-            if (!fullAnnotationsLoaded && centerPage !in loadedAnnotationPages) {
-                renderScheduler.enqueue(
-                    key = "meta:page_annots:$centerPage",
-                    pageIndex = centerPage,
-                    priority = RenderPriority.METADATA,
-                ) {
-                    loadAnnotationsForPageLocked(s, centerPage)
-                }
-            }
-
-            // Adjacent pages (±1) get full-res right after the active visible page.
+            // Adjacent pages (±1) get annotations + full-res right after the active visible page.
             for (page in adjacentPages) {
+                if (!fullAnnotationsLoaded && page !in loadedAnnotationPages) {
+                    renderScheduler.enqueue(
+                        key = "meta:page_annots:$page",
+                        pageIndex = page,
+                        priority = RenderPriority.ADJACENT_FULL,
+                    ) {
+                        loadAnnotationsForPageLocked(s, page)
+                    }
+                }
                 if (widthPx > 0) {
                     val key = fullResCacheKey(page, widthPx)
                     if (fullResCache.get(key) == null) {

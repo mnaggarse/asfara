@@ -231,6 +231,30 @@ class PageRenderSchedulerTest {
         assertTrue(cancelled)
     }
 
+    @Test
+    fun updateFocusPage_prioritizesNearbyPageAnnotsAndDropsDistantOnes() = runTest {
+        val workerScope = TestScope(StandardTestDispatcher(testScheduler))
+        val scheduler = PageRenderScheduler(workerScope, maxPrefetchDistance = 8)
+        val gate = CompletableDeferred<Unit>()
+        val executed = mutableListOf<String>()
+
+        scheduler.enqueue("blocker", null, RenderPriority.VISIBLE_PREVIEW) { gate.await() }
+        testScheduler.runCurrent()
+
+        scheduler.enqueue("meta:page_annots:2", 2, RenderPriority.ADJACENT_FULL) { executed += "annots:2" }
+        scheduler.enqueue("meta:page_annots:9", 9, RenderPriority.ADJACENT_FULL) { executed += "annots:9" }
+        scheduler.enqueue("meta:page_annots:10", 10, RenderPriority.ADJACENT_FULL) { executed += "annots:10" }
+        scheduler.enqueue("full:p10", 10, RenderPriority.PREFETCH_FULL) { executed += "full:10" }
+        scheduler.enqueue("prev:p12", 12, RenderPriority.PREFETCH_PREVIEW) { executed += "prev:12" }
+
+        scheduler.updateFocusPage(10)
+        gate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(listOf("annots:10", "full:10", "annots:9", "prev:12"), executed)
+        scheduler.close()
+    }
+
     private fun TestScope.runCurrentSafe() {
         testScheduler.runCurrent()
     }

@@ -121,7 +121,8 @@ internal class PageRenderScheduler(
                 val isPrep = task.key.startsWith("dims:") ||
                     task.key.startsWith("crop:") ||
                     task.key.startsWith("prep:")
-                val isPageWork = isPreview || isPrep || task.key.startsWith("full:")
+                val isAnnot = task.key.startsWith("meta:page_annots:")
+                val isPageWork = isPreview || isPrep || isAnnot || task.key.startsWith("full:")
                 if (!isPageWork) {
                     val isPrefetch = task.priority == RenderPriority.PREFETCH_PREVIEW ||
                         task.priority == RenderPriority.PREFETCH_FULL
@@ -132,16 +133,16 @@ internal class PageRenderScheduler(
                     }
                     continue
                 }
-                if (dist > cancelPrefetchBeyond && task.waiters <= 0) {
+                if ((dist > cancelPrefetchBeyond || (isAnnot && dist > 1)) && task.waiters <= 0) {
                     it.remove()
                     byKey.remove(task.key)
                     task.deferred.cancel()
                     continue
                 }
                 task.priority = when {
-                    dist == 0 && (isPreview || isPrep) -> RenderPriority.VISIBLE_PREVIEW
+                    dist == 0 && (isPreview || isPrep || isAnnot) -> RenderPriority.VISIBLE_PREVIEW
                     dist == 0 -> RenderPriority.VISIBLE_FULL
-                    dist == 1 && !task.fromEnqueue -> if (isPreview || isPrep) RenderPriority.VISIBLE_PREVIEW else RenderPriority.ADJACENT_FULL
+                    dist == 1 && !task.fromEnqueue -> if (isPreview || isPrep || isAnnot) RenderPriority.VISIBLE_PREVIEW else RenderPriority.ADJACENT_FULL
                     dist == 1 -> RenderPriority.ADJACENT_FULL
                     isPreview -> RenderPriority.PREFETCH_PREVIEW
                     else -> RenderPriority.PREFETCH_FULL
@@ -162,7 +163,8 @@ internal class PageRenderScheduler(
                     task.key.startsWith("full:") ||
                     task.key.startsWith("dims:") ||
                     task.key.startsWith("crop:") ||
-                    task.key.startsWith("prep:")
+                    task.key.startsWith("prep:") ||
+                    task.key.startsWith("meta:page_annots:")
                 if (!isPageWork) continue
                 val dist = task.pageIndex?.let { abs(it - focus) } ?: Int.MAX_VALUE
                 if (dist > keepWithinDistance) {

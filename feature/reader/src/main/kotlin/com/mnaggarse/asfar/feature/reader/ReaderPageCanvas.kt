@@ -629,9 +629,9 @@ fun ReaderPageView(
                                     latestOnDismissSelection()
                                 } else {
                                     val invScale = 1f / viewportZoomProvider().scale.coerceIn(1f, 4f)
-                                    val badgeSizePx = with(density) { 15.dp.toPx() } * invScale
-                                    val badgePadPx = with(density) { 2.dp.toPx() } * invScale
-                                    val badgeHitPadPx = with(density) { 8.dp.toPx() } * invScale
+                                    val badgeSizePx = with(density) { MARKUP_NOTE_BADGE_SIZE_DP.dp.toPx() } * invScale
+                                    val badgePadPx = with(density) { MARKUP_NOTE_BADGE_PAD_DP.dp.toPx() } * invScale
+                                    val badgeHitPadPx = with(density) { MARKUP_NOTE_BADGE_HIT_PAD_DP.dp.toPx() } * invScale
                                     val isRtl = latestReadingDirection == ReadingDirection.RTL
                                     val badgeHit = latestAnnotations
                                         .filter { !it.isReply && it.type.isTextMarkup && it.contents.isNotBlank() }
@@ -1134,8 +1134,8 @@ fun ReaderPageView(
 
             // Note badges on upper side of text-markup annotations that have a comment.
             val noteInvScale = 1f / viewportZoomProvider().scale.coerceIn(1f, 4f)
-            val noteBadgeSizePx = 15.dp.toPx() * noteInvScale
-            val noteBadgePadPx = 2.dp.toPx() * noteInvScale
+            val noteBadgeSizePx = MARKUP_NOTE_BADGE_SIZE_DP.dp.toPx() * noteInvScale
+            val noteBadgePadPx = MARKUP_NOTE_BADGE_PAD_DP.dp.toPx() * noteInvScale
             val isRtlBook = latestReadingDirection == ReadingDirection.RTL
             annotations.forEach { annot ->
                 if (!annot.isReply && annot.type.isTextMarkup && annot.contents.isNotBlank()) {
@@ -1372,6 +1372,10 @@ fun ReaderPageView(
     }
 }
 
+private const val MARKUP_NOTE_BADGE_SIZE_DP = 10f
+private const val MARKUP_NOTE_BADGE_PAD_DP = 2f
+private const val MARKUP_NOTE_BADGE_HIT_PAD_DP = 10f
+
 private fun computeMarkupNoteBadgeRect(
     annot: PdfAnnotation,
     cropRect: NormalizedRect,
@@ -1386,8 +1390,8 @@ private fun computeMarkupNoteBadgeRect(
     val anchorNormX = if (isRtl) firstRect.right else firstRect.left
     val anchorX = ((anchorNormX - cropRect.left) / cropRect.width) * canvasW
     val anchorY = ((firstRect.top - cropRect.top) / cropRect.height) * canvasH
-    val rawLeft = if (isRtl) anchorX - badgeSizePx * 0.35f else anchorX - badgeSizePx * 0.65f
-    val rawTop = anchorY - badgeSizePx * 0.65f
+    val rawLeft = anchorX - badgeSizePx * 0.5f
+    val rawTop = anchorY - badgeSizePx * 0.55f
     val maxLeft = (canvasW - badgeSizePx - padPx).coerceAtLeast(padPx)
     val maxTop = (canvasH - badgeSizePx - padPx).coerceAtLeast(padPx)
     val left = rawLeft.coerceIn(padPx, maxLeft)
@@ -1396,10 +1400,10 @@ private fun computeMarkupNoteBadgeRect(
 }
 
 private fun DrawScope.drawMarkupNoteBadge(rect: Rect, invScale: Float, haloColor: Color) {
-    val cr = CornerRadius(3.5.dp.toPx() * invScale, 3.5.dp.toPx() * invScale)
+    val cr = CornerRadius(2.5.dp.toPx() * invScale, 2.5.dp.toPx() * invScale)
     val borderColor = Color(0xFF92400E)
     val fillColor = Color(0xFFFDE68A)
-    val lineStroke = 1.25.dp.toPx() * invScale
+    val lineStroke = 0.9.dp.toPx() * invScale
     val topLeft = Offset(rect.left, rect.top)
     val size = Size(rect.width, rect.height)
     drawRoundRect(
@@ -1407,7 +1411,7 @@ private fun DrawScope.drawMarkupNoteBadge(rect: Rect, invScale: Float, haloColor
         topLeft = topLeft,
         size = size,
         cornerRadius = cr,
-        style = Stroke(width = 2.dp.toPx() * invScale),
+        style = Stroke(width = 1.2.dp.toPx() * invScale),
     )
     drawRoundRect(
         color = fillColor,
@@ -1420,11 +1424,11 @@ private fun DrawScope.drawMarkupNoteBadge(rect: Rect, invScale: Float, haloColor
         topLeft = topLeft,
         size = size,
         cornerRadius = cr,
-        style = Stroke(width = 1.dp.toPx() * invScale),
+        style = Stroke(width = 0.85.dp.toPx() * invScale),
     )
-    val padX = rect.width * 0.24f
-    val y1 = rect.top + rect.height * 0.38f
-    val y2 = rect.top + rect.height * 0.64f
+    val padX = rect.width * 0.23f
+    val y1 = rect.top + rect.height * 0.37f
+    val y2 = rect.top + rect.height * 0.65f
     drawLine(
         color = borderColor,
         start = Offset(rect.left + padX, y1),
