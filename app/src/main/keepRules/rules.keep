@@ -10,3 +10,8 @@
 #-keepclassmembers class fqcn.of.javascript.interface.for.webview {
 #   public *;
 #}
+
+# ONNX Runtime Android (used by Waraqa offline OCR) ships without consumer
+# R8/ProGuard rules, while libonnxruntime4j_jni.so instantiates and accesses
+# these classes, constructors, and members via JNI.
+-keep class ai.onnxruntime.** { *; }
