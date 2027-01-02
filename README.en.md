@@ -37,24 +37,26 @@
 ## Key Features
 
 - **Library (`:feature:library`):**
-  - Import single or multiple PDF files via `SAF` and open PDFs directly from other apps (`ACTION_VIEW`).
-  - Automatic extraction of cover thumbnail, title, author, and page count.
+  - Three book source modes: manual import (`SAF` or `ACTION_VIEW`), a selected folder with subfolders, or all PDF files on the device — always keeping manually added books when switching modes without duplicates.
+  - Multi-select for bulk collection management or removal, plus automatic extraction of cover thumbnail, title, author, and page count.
   - Continue-reading card, collections, grid/list toggle, search, reading-status filters, and sorting.
   - Automatic cleanup of entries whose source files were deleted from device storage (manual removal never deletes the original file).
 
 - **Reader (`:feature:reader`):**
-  - Continuous vertical scrolling or horizontal paging (`RTL` / `LTR`), side scrubber handle, and zoom up to `4x`.
-  - Precomputed smart margin cropping (`orecrop`) to avoid layout shifts while scrolling.
-  - Page color modes (Day / Sepia / Night / OLED / Custom), image inversion, and brightness control.
+  - Continuous vertical scrolling or horizontal paging (`RTL` / `LTR`), exact sub-page position persistence, side scrubber handle, and zoom up to `4x`.
+  - Offline text selection and copy for scanned PDFs powered by **Waraqa INT8** (`ONNX Runtime`) with smart paragraph joining.
+  - Precomputed smart margin cropping (`orecrop`), priority render scheduler, page color modes (Day / Warm / Night / OLED / Custom), image inversion, and brightness control.
   - Table of contents, bookmarks, in-book search, `Reflow` mode, and password-protected PDFs _(passwords are never persisted to disk)_.
 
 - **PDF Annotations:**
-  - Text selection, highlight, underline, strikeout, ink pen, freehand highlighter (`Darken` blend mode to prevent darkening on overlap), sticky note, Arabic/English `FreeText`, eraser, and `Undo / Redo`.
+  - Text selection (kept active on copy), highlight, underline, strikeout, ink pen, freehand highlighter (`Darken` blend mode to prevent darkening on overlap), sticky note, Arabic/English `FreeText`, eraser, and `Undo / Redo`.
+  - Copy marked-up text, compact note badge on commented markups, and instant annotation loading when opening a book.
   - Safe incremental saving (`Incremental Save`) with a "Save a copy" fallback for read-only documents.
 
 - **Settings (`:feature:settings`):**
+  - Books source switcher (Manual / Folder / All files) with permission handling and rescanning.
   - Theme modes (`System / Light / Dark / OLED`), dynamic color, and multiple color palettes.
-  - Instant language switching (`System / Arabic / English`), default reading preferences, cache clearing, and open-source licenses.
+  - Instant language switching (`System / Arabic / English`), default reading and annotation preferences, cache clearing, and open-source licenses.
 
 ---
 
@@ -68,9 +70,9 @@ Asfar/
 ├── core/
 │   ├── model/               # Pure Kotlin JVM domain models
 │   ├── designsystem/        # M3 Expressive theme, fonts, icons, and components
-│   ├── database/            # Room database (books, collections, bookmarks)
+│   ├── database/            # Room database and folder/device PDF scanner
 │   ├── datastore/           # User preferences (Preferences DataStore)
-│   └── reader-engine/       # IPC bridge, erapdf build task, and C++ annotation/Arabic extensions
+│   └── reader-engine/       # IPC bridge, erapdf build, C++ extensions, and Waraqa OCR
 ├── feature/
 │   ├── library/             # Library screen
 │   ├── reader/              # Reader screen and annotation tools
@@ -130,6 +132,7 @@ Third-party open-source components used by Asfar:
 - **OpenReadEra** (`erapdf` / `orecrop` / MuPDF / FreeType / libjpeg-turbo / jbig2dec / OpenJPEG) — licensed under **`GNU AGPL-3.0-or-later`**.
   Upstream source: https://readera.org/book-reader/OpenReadEra
 - **IBM Plex Sans Arabic** — licensed under **`SIL Open Font License 1.1`**.
+- **Waraqa OCR / ONNX Runtime** — licensed under **`Apache License 2.0`**.
 - **AndroidX, Jetpack Compose (Material 3 Expressive), Room, DataStore, Hilt** — licensed under **`Apache License 2.0`**.
 
 > When redistributing this app or modified versions of it, please comply with the **`AGPL-3.0-or-later`** terms by providing the complete corresponding source code (including modifications built on `OpenReadEra`).
